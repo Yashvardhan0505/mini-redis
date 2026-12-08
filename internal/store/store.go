@@ -3,8 +3,9 @@ package store
 
 import "sync"
 
-// Store is safe for use by many goroutines. One mutex guards everything, which
-// keeps each command atomic, like single-threaded Redis. See docs/DESIGN.md.
+// Store is safe for use by many goroutines. One mutex guards everything, so
+// each method is atomic. A command that reads then writes (like INCR) must use
+// one method that does both under the lock; Get then Set would lose updates.
 type Store struct {
 	mu   sync.Mutex
 	data map[string]string
