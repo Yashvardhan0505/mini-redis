@@ -113,7 +113,8 @@ Unknown commands return Redis's exact error: `ERR unknown command '<name>', with
 
 `internal/server/diff_test.go` sends the same random commands to mini-redis
 and to a real Redis and compares the raw replies. CI runs it against Redis
-7.4 in a service container, 100,000 commands with a new seed each run (the
+7.4.0 (pinned, the version whose source the code follows) in a service
+container, 100,000 commands with a new seed each run (the
 seed is printed, and `MINI_REDIS_DIFF_SEED` replays it).
 
 - Commands use eight keys, so keys collide, change type and hit `WRONGTYPE`.

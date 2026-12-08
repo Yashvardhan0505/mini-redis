@@ -36,6 +36,15 @@ func TestMatchesRealRedis(t *testing.T) {
 	seed := uint64(envInt(t, "MINI_REDIS_DIFF_SEED", int(time.Now().UnixNano()&(1<<62-1))))
 
 	theirs := dialRaw(t, addr)
+	// Other Redis versions differ from 7.4 here and there by design, so say
+	// which one this run compared against. (INFO goes to the real Redis only.)
+	version := "unknown"
+	for line := range strings.SplitSeq(theirs.do(t, []string{"INFO", "server"}).raw, "\r\n") {
+		if v, ok := strings.CutPrefix(line, "redis_version:"); ok {
+			version = v
+		}
+	}
+	t.Logf("comparing with Redis %s at %s", version, addr)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

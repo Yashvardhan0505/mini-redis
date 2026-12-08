@@ -6,7 +6,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       redis: # real Redis, for the side-by-side compatibility test
-        image: redis:7.4
+        image: redis:7.4.0 # the version whose source the code follows
         ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s
@@ -24,7 +24,7 @@ jobs:
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
       - name: test (race detector)
         run: go test -race ./...
-      - name: same replies as real Redis 7.4 (100,000 random commands)
+      - name: same replies as real Redis 7.4.0 (100,000 random commands)
         env:
           MINI_REDIS_DIFF_ADDR: 127.0.0.1:6379
           MINI_REDIS_DIFF_N: "100000"

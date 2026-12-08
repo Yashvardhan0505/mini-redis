@@ -44,6 +44,13 @@ go test -run='^$' -fuzz=FuzzParseCommand ./internal/resp   # fuzz the protocol p
 MINI_REDIS_DIFF_ADDR=127.0.0.1:6379 go test -run MatchesRealRedis ./internal/server  # compare with a real Redis
 ```
 
+The last line compares replies with a real Redis (7.4 matches exactly). In
+PowerShell on Windows, set the variable first:
+
+```powershell
+$env:MINI_REDIS_DIFF_ADDR = "127.0.0.1:6379"; go test -run MatchesRealRedis ./internal/server
+```
+
 ## Supported commands
 
 | Command | Notes |
