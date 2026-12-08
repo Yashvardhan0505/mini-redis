@@ -53,6 +53,8 @@ go test -run='^$' -fuzz=FuzzParseCommand ./internal/resp   # fuzz the protocol p
 | `EXISTS key [key ...]` | A key named twice counts twice, like Redis |
 | `INCR key` | Atomic, even with many clients at once |
 | `KEYS pattern` | Redis glob syntax: `*`, `?`, `[abc]`, `[^a]`, `[a-z]`, `\x` |
+| `EXPIRE key seconds [NX\|XX\|GT\|LT]` | Also `PEXPIRE` in milliseconds. A time in the past deletes the key |
+| `TTL key` | Seconds left; `-1` = no expiry, `-2` = no such key. Also `PTTL` in milliseconds |
 
 Error messages match real Redis word for word, for example
 `ERR wrong number of arguments for 'get' command` and
@@ -91,6 +93,10 @@ The full reasoning is in [docs/DESIGN.md](docs/DESIGN.md).
   pipelined reads of a big value can't pile up in memory; error text is stripped
   of line breaks so a client cannot inject fake replies. The server listens on
   localhost only unless told otherwise.
+- **Expiry like Redis.** Expired keys are removed when touched, and a background
+  cycle samples keys with an expiry 10 times a second, so keys nobody reads
+  again don't fill memory. The clock can be swapped in tests, so expiry tests
+  run instantly instead of sleeping.
 - **Exact compatibility over convenience.** `KEYS` uses a line-by-line port of
   Redis's own pattern matcher instead of Go's `path.Match`, which treats `/`
   specially. Command names fold ASCII letters only, as Redis does.
@@ -106,6 +112,7 @@ Every push runs these checks in [GitHub Actions](.github/workflows/ci.yml):
 | Real client library | Integration tests through [go-redis](https://github.com/redis/go-redis) |
 | Real `redis-cli` | `redis-cli ping` must return `PONG` |
 | Concurrency | 1,000 clients at once under Go's race detector; 1,000 goroutines running `INCR` on one key must reach exactly 10,000 |
+| Expiry | On a fake clock: exact `TTL` rounding, the expiry boundary, and 10,000 expired keys freed by the background cycle |
 | Robustness | Fuzz tests for the protocol parser and the `KEYS` pattern matcher |
 
 ## Limitations
@@ -115,14 +122,12 @@ These are left out on purpose, to keep the project focused:
 - Clustering, replication, pub/sub, Lua scripting, transactions (`MULTI`), RESP3, ACLs.
 - `SET` options `GET`, `EXAT`, `PXAT` and `KEEPTTL`.
 - Inline commands (typing `PING` over plain telnet); `redis-cli` and client libraries don't need them.
-- Expired keys are removed when accessed, but a key that is never touched again
-  stays in memory until background expiry arrives (next on the roadmap).
 - No password or access control, so don't expose it to an untrusted network.
 
 ## Roadmap
 
 - [x] RESP parser, TCP server, concurrency, core string commands (version 1)
-- [ ] Expiry: background cleanup, `EXPIRE` and `TTL`, a test clock
+- [x] Expiry: background cleanup, `EXPIRE` and `TTL`, a test clock
 - [ ] Persistence: append-only file, crash-safe, with compaction
 - [ ] One more data type (lists or hashes)
 - [ ] Side-by-side compatibility test against real Redis (10,000 random commands)

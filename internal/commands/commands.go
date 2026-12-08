@@ -28,6 +28,11 @@ var table = map[string]command{
 	"exists": {-2, exists},
 	"incr":   {2, incr},
 	"keys":   {2, keys},
+	// EXPIRE and TTL count seconds; PEXPIRE and PTTL count milliseconds.
+	"expire":  {-3, expire(1000)},
+	"pexpire": {-3, expire(1)},
+	"ttl":     {2, ttl(1000)},
+	"pttl":    {2, ttl(1)},
 }
 
 // Execute runs one command against db and appends its reply to out.
@@ -96,7 +101,7 @@ func set(db *store.Store, out []byte, args []string) []byte {
 		if !ok {
 			return resp.AppendError(out, errNotInt.Error())
 		}
-		now := store.NowMs()
+		now := db.Now()
 		if n <= 0 || n > math.MaxInt64/unit || n*unit > math.MaxInt64-now {
 			return resp.AppendError(out, "ERR invalid expire time in 'set' command")
 		}
@@ -156,6 +161,71 @@ func keys(db *store.Store, out []byte, args []string) []byte {
 		out = resp.AppendBulk(out, k)
 	}
 	return out
+}
+
+// expire builds EXPIRE (unit 1000) and PEXPIRE (unit 1):
+// key time [NX|XX|GT|LT]. Checks run in Redis's order (expire.c), so the same
+// bad input gets the same error. A time in the past deletes the key.
+func expire(unit int64) func(*store.Store, []byte, []string) []byte {
+	return func(db *store.Store, out []byte, args []string) []byte {
+		var nx, xx, gt, lt bool
+		for _, a := range args[3:] {
+			switch asciiLower(a) {
+			case "nx":
+				nx = true
+			case "xx":
+				xx = true
+			case "gt":
+				gt = true
+			case "lt":
+				lt = true
+			default:
+				return resp.AppendError(out, "ERR Unsupported option "+cString(a, len(a)))
+			}
+		}
+		if nx && (xx || gt || lt) {
+			return resp.AppendError(out, "ERR NX and XX, GT or LT options at the same time are not compatible")
+		}
+		if gt && lt {
+			return resp.AppendError(out, "ERR GT and LT options at the same time are not compatible")
+		}
+		when, ok := resp.ParseInt(args[2])
+		if !ok {
+			return resp.AppendError(out, errNotInt.Error())
+		}
+		badTime := "ERR invalid expire time in '" + asciiLower(args[0]) + "' command"
+		if when > math.MaxInt64/unit || when < math.MinInt64/unit {
+			return resp.AppendError(out, badTime)
+		}
+		when *= unit
+		now := db.Now()
+		if when > math.MaxInt64-now {
+			return resp.AppendError(out, badTime)
+		}
+		when += now
+
+		set := db.Expire(args[1], when, now, func(current int64, hasTTL bool) bool {
+			// No expiry counts as "infinite": GT always fails, LT always passes.
+			return !(nx && hasTTL) && !(xx && !hasTTL) &&
+				!(gt && (!hasTTL || when <= current)) && !(lt && hasTTL && when >= current)
+		})
+		if set {
+			return resp.AppendInt(out, 1)
+		}
+		return resp.AppendInt(out, 0)
+	}
+}
+
+// ttl builds TTL (unit 1000, rounded to the nearest second like Redis) and PTTL
+// (unit 1). -2 means no such key, -1 means no expiry.
+func ttl(unit int64) func(*store.Store, []byte, []string) []byte {
+	return func(db *store.Store, out []byte, args []string) []byte {
+		ms := db.TTL(args[1])
+		if ms < 0 {
+			return resp.AppendInt(out, ms)
+		}
+		return resp.AppendInt(out, (ms+unit/2)/unit)
+	}
 }
 
 // asciiLower lowercases A-Z only, like Redis's strcasecmp. strings.ToLower

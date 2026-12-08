@@ -5,6 +5,7 @@ import (
 	"flag"
 	"log"
 	"net"
+	"time"
 
 	"github.com/Yashvardhan0505/mini-redis/internal/server"
 	"github.com/Yashvardhan0505/mini-redis/internal/store"
@@ -21,5 +22,8 @@ func main() {
 		log.Fatal(err)
 	}
 	log.Printf("mini-redis listening on %s", ln.Addr())
-	log.Fatal(server.Serve(ln, store.New()))
+
+	db := store.New()
+	db.StartActiveExpiry(100 * time.Millisecond) // 10 times a second, Redis's default (hz 10)
+	log.Fatal(server.Serve(ln, db))
 }

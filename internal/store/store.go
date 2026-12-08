@@ -11,48 +11,63 @@ import (
 // one method that does both under the lock; Get then Set would lose updates.
 type Store struct {
 	mu sync.Mutex
-	// shortcut: Go maps never shrink, so memory stays at the peak key count
-	// after mass deletes; rebuild the map when mostly empty if step 9 shows it matters.
-	data map[string]entry
+	// shortcut: Go maps never shrink, so after mass deletes data keeps its peak
+	// memory; rebuild it like expires if step 9's profiling shows it matters.
+	data    map[string]string
+	expires map[string]int64 // key -> expiry in Unix ms, only for keys that have one
+	// expiresPeak is the most entries expires has held since it was last
+	// rebuilt; see shrinkExpires.
+	expiresPeak int
+	now         func() int64 // clock in Unix ms; tests pass a fake one
 }
 
-type entry struct {
-	value    string
-	expireAt int64 // Unix milliseconds; 0 means no expiry
-}
-
-// New returns an empty store.
+// New returns an empty store that uses the wall clock.
 func New() *Store {
-	return &Store{data: make(map[string]entry)}
+	return NewWithClock(func() int64 { return time.Now().UnixMilli() })
 }
 
-// NowMs is the clock used for expiry, in Unix milliseconds.
-// shortcut: wall clock for now; step 5 makes it injectable so tests don't sleep.
-func NowMs() int64 { return time.Now().UnixMilli() }
-
-// expired reports whether e is past its expiry. Like Redis (db.c keyIsExpired),
-// a key is still alive in the exact millisecond it expires: now > expireAt.
-func (e entry) expired(now int64) bool {
-	return e.expireAt != 0 && now > e.expireAt
+// NewWithClock returns an empty store that reads time from now (Unix ms),
+// so tests can move time forward instantly instead of sleeping.
+func NewWithClock(now func() int64) *Store {
+	return &Store{data: make(map[string]string), expires: make(map[string]int64), now: now}
 }
 
-// lookup returns the live entry for key, deleting it first if it has expired
-// (lazy expiry, like Redis). The caller must hold s.mu.
-func (s *Store) lookup(key string) (entry, bool) {
-	e, ok := s.data[key]
-	if ok && e.expired(NowMs()) {
-		delete(s.data, key)
-		return entry{}, false
+// Now returns the store's current time in Unix milliseconds.
+func (s *Store) Now() int64 { return s.now() }
+
+// isExpired matches Redis (db.c keyIsExpired): a key is still alive in the
+// exact millisecond it expires, so it is expired only when now > expireAt.
+func isExpired(expireAt, now int64) bool { return now > expireAt }
+
+// remove deletes key and its expiry. The caller must hold s.mu.
+func (s *Store) remove(key string) {
+	delete(s.data, key)
+	delete(s.expires, key)
+}
+
+// setExpire records key's expiry. The caller must hold s.mu.
+func (s *Store) setExpire(key string, at int64) {
+	s.expires[key] = at
+	s.expiresPeak = max(s.expiresPeak, len(s.expires))
+}
+
+// lookup returns key's value, deleting it first if it has expired at time now
+// (lazy expiry, like Redis). Each method reads the clock once and passes it
+// here, like Redis's one time snapshot per command. The caller must hold s.mu.
+func (s *Store) lookup(key string, now int64) (string, bool) {
+	if at, ok := s.expires[key]; ok && isExpired(at, now) {
+		s.remove(key)
+		return "", false
 	}
-	return e, ok
+	v, ok := s.data[key]
+	return v, ok
 }
 
 // Get returns the value of key and whether it exists.
 func (s *Store) Get(key string) (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	e, ok := s.lookup(key)
-	return e.value, ok
+	return s.lookup(key, s.now())
 }
 
 // SetOptions are SET's conditions and expiry.
@@ -66,11 +81,16 @@ type SetOptions struct {
 func (s *Store) Set(key, value string, opt SetOptions) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, exists := s.lookup(key)
+	_, exists := s.lookup(key, s.now())
 	if (opt.NX && exists) || (opt.XX && !exists) {
 		return false
 	}
-	s.data[key] = entry{value: value, expireAt: opt.ExpireAt}
+	s.data[key] = value
+	if opt.ExpireAt != 0 {
+		s.setExpire(key, opt.ExpireAt)
+	} else {
+		delete(s.expires, key)
+	}
 	return true
 }
 
@@ -79,13 +99,12 @@ func (s *Store) Set(key, value string, opt SetOptions) bool {
 func (s *Store) Update(key string, fn func(old string, exists bool) (string, error)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	e, ok := s.lookup(key)
-	v, err := fn(e.value, ok)
+	old, ok := s.lookup(key, s.now())
+	v, err := fn(old, ok)
 	if err != nil {
 		return err
 	}
-	e.value = v
-	s.data[key] = e
+	s.data[key] = v
 	return nil
 }
 
@@ -93,10 +112,10 @@ func (s *Store) Update(key string, fn func(old string, exists bool) (string, err
 func (s *Store) Del(keys ...string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n := 0
+	now, n := s.now(), 0
 	for _, k := range keys {
-		if _, ok := s.lookup(k); ok {
-			delete(s.data, k)
+		if _, ok := s.lookup(k, now); ok {
+			s.remove(k)
 			n++
 		}
 	}
@@ -107,9 +126,9 @@ func (s *Store) Del(keys ...string) int {
 func (s *Store) Exists(keys ...string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n := 0
+	now, n := s.now(), 0
 	for _, k := range keys {
-		if _, ok := s.lookup(k); ok {
+		if _, ok := s.lookup(k, now); ok {
 			n++
 		}
 	}
@@ -121,12 +140,137 @@ func (s *Store) Exists(keys ...string) int {
 func (s *Store) Keys(match func(key string) bool) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := NowMs()
+	now := s.now()
 	var keys []string
-	for k, e := range s.data {
-		if !e.expired(now) && match(k) {
+	for k := range s.data {
+		if at, ok := s.expires[k]; ok && isExpired(at, now) {
+			continue
+		}
+		if match(k) {
 			keys = append(keys, k)
 		}
 	}
 	return keys
+}
+
+// Expire sets key to expire at the Unix ms time at, if allow agrees. now is
+// the time the command computed at from, so one clock reading is used
+// throughout, like Redis. allow sees the current expiry (hasTTL is false if
+// there is none); it is how EXPIRE's NX/XX/GT/LT options are applied
+// atomically. It returns false if the key does not exist or allow refuses. A
+// time that is already due deletes the key at once, like Redis (expire.c
+// checkAlreadyExpired: at <= now).
+func (s *Store) Expire(key string, at, now int64, allow func(current int64, hasTTL bool) bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.lookup(key, now); !ok {
+		return false
+	}
+	current, hasTTL := s.expires[key]
+	if !allow(current, hasTTL) {
+		return false
+	}
+	if at <= now {
+		s.remove(key)
+	} else {
+		s.setExpire(key, at)
+	}
+	return true
+}
+
+// TTL returns key's remaining time to live in ms, -1 if it has no expiry,
+// or -2 if it does not exist, like Redis's PTTL.
+func (s *Store) TTL(key string) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	if _, ok := s.lookup(key, now); !ok {
+		return -2
+	}
+	at, ok := s.expires[key]
+	if !ok {
+		return -1
+	}
+	return max(at-now, 0)
+}
+
+// Redis's active expiry settings (expire.c): sample 20 keys that have an
+// expiry; keep sampling while more than 10% of a sample was expired.
+const (
+	samplePerLoop    = 20
+	acceptStalePerc  = 10
+	cycleBudgetShare = 4 // spend at most 1/4 of each interval, like Redis's 25%
+	// Rebuild expires once it holds under a quarter of its peak (and the peak
+	// was big enough to matter), so sampling stops stepping over empty slots.
+	shrinkMinPeak = 4096
+)
+
+// expireSample checks up to n keys that have an expiry and deletes the expired
+// ones. Go's map iteration starts at a random place each time, which gives a
+// cheap random sample.
+func (s *Store) expireSample(n int) (sampled, expired int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	for k, at := range s.expires {
+		if sampled == n {
+			break
+		}
+		sampled++
+		if isExpired(at, now) {
+			s.remove(k)
+			expired++
+		}
+	}
+	s.shrinkExpires()
+	return sampled, expired
+}
+
+// shrinkExpires copies expires into a right-sized map when it has emptied out.
+// Go maps never shrink: after a million keys expire, the old map still has a
+// million slots, and each 20-key sample had to step over them (measured about
+// 2.7 ms with every client waiting). One copy costs about one such sample.
+// The caller must hold s.mu.
+func (s *Store) shrinkExpires() {
+	if s.expiresPeak <= shrinkMinPeak || len(s.expires)*4 >= s.expiresPeak {
+		return
+	}
+	fresh := make(map[string]int64, len(s.expires))
+	for k, at := range s.expires {
+		fresh[k] = at
+	}
+	s.expires = fresh
+	s.expiresPeak = len(fresh)
+}
+
+// activeExpireCycle samples and deletes expired keys until a sample is mostly
+// live or the time budget runs out. The lock is released between samples, so
+// clients are never blocked for long.
+func (s *Store) activeExpireCycle(budget time.Duration) {
+	start := time.Now()
+	for {
+		sampled, expired := s.expireSample(samplePerLoop)
+		if sampled == 0 || expired*100/sampled <= acceptStalePerc || time.Since(start) > budget {
+			return
+		}
+	}
+}
+
+// StartActiveExpiry runs an expiry cycle every interval in the background, so
+// expired keys that nobody reads again are still removed. Call stop to end it.
+func (s *Store) StartActiveExpiry(interval time.Duration) (stop func()) {
+	done := make(chan struct{})
+	go func() {
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				s.activeExpireCycle(interval / cycleBudgetShare)
+			}
+		}
+	}()
+	return func() { close(done) }
 }

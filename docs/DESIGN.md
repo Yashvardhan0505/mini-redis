@@ -47,12 +47,21 @@ Key decisions:
 | Connection | `PING`, `ECHO` | 2 |
 | Strings | Plain `GET`, `SET` (needed to test the shared store) | 3 |
 | Strings | `SET` options (`EX`, `PX`, `NX`, `XX`), `DEL`, `EXISTS`, `INCR`, `KEYS` | 4 |
+| Expiry | `EXPIRE`, `PEXPIRE` (with `NX`, `XX`, `GT`, `LT`), `TTL`, `PTTL` | 5 |
+| One extra type | Lists (`LPUSH`, `RPOP`, `LRANGE`) or hashes (`HSET`, `HGET`) — decide at step 7 | 7 |
 
 `SET`'s other options (`GET`, `EXAT`, `PXAT`, `KEEPTTL`) are out of scope and get
-`ERR syntax error`. Keys with `EX`/`PX` expire lazily (on access) from step 4;
-step 5 adds background expiry and a test clock.
-| Expiry | `EXPIRE`, `TTL` | 5 |
-| One extra type | Lists (`LPUSH`, `RPOP`, `LRANGE`) or hashes (`HSET`, `HGET`) — decide at step 7 | 7 |
+`ERR syntax error`.
+
+Expiry works like Redis. A key is removed when someone touches it after its time
+(lazy). Also, 10 times a second a background cycle samples 20 keys that have an
+expiry, deletes the expired ones, and repeats while more than 10% of a sample was
+expired, using at most 25% of the interval. A separate index of keys with an
+expiry keeps sampling cheap, and it is rebuilt once it falls under a quarter of
+its peak size: Go maps never shrink, and sampling a map that once held a million
+keys took 2.7 ms per sample with every client waiting. Each store call reads the
+clock once, like Redis's one time snapshot per command, and tests swap in a
+fake clock to move time forward instantly.
 
 Unknown commands return Redis's exact error: `ERR unknown command '<name>', with args beginning with: ...`
 

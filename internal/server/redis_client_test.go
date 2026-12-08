@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,16 +17,16 @@ import (
 	"github.com/Yashvardhan0505/mini-redis/internal/store"
 )
 
-// newRedisClient starts a server and connects go-redis, a real Redis client
-// library, to it. This is step 4's proof that real clients work unchanged.
-func newRedisClient(t *testing.T) *redis.Client {
+// newRedisClient starts a server on db and connects go-redis, a real Redis
+// client library, to it. This is step 4's proof that real clients work unchanged.
+func newRedisClient(t *testing.T, db *store.Store) *redis.Client {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
-	go Serve(ln, store.New())
+	go Serve(ln, db)
 
 	c := redis.NewClient(&redis.Options{
 		Addr:            ln.Addr().String(),
@@ -39,7 +40,9 @@ func newRedisClient(t *testing.T) *redis.Client {
 }
 
 func TestWithRedisClient(t *testing.T) {
-	c := newRedisClient(t)
+	var now atomic.Int64 // a fake clock, so expiry needs no sleeping
+	now.Store(1_000_000)
+	c := newRedisClient(t, store.NewWithClock(now.Load))
 	ctx := context.Background()
 	check := func(what string, got, want any) {
 		t.Helper()
@@ -67,11 +70,22 @@ func TestWithRedisClient(t *testing.T) {
 	check("SET EX", c.Set(ctx, "ex", "v", 10*time.Second).Val(), "OK")
 	check("SET PX", c.Set(ctx, "px", "v", 1500*time.Millisecond).Val(), "OK")
 	check("SET PX short", c.Set(ctx, "short", "v", time.Millisecond).Val(), "OK")
-	time.Sleep(20 * time.Millisecond)
+	check("TTL", c.TTL(ctx, "ex").Val(), 10*time.Second)
+	check("PTTL", c.PTTL(ctx, "px").Val(), 1500*time.Millisecond)
+	now.Add(2)
 	if err := c.Get(ctx, "short").Err(); !errors.Is(err, redis.Nil) {
 		t.Errorf("GET after expiry: err = %v, want redis.Nil", err)
 	}
 	check("GET ex", c.Get(ctx, "ex").Val(), "v")
+
+	check("EXPIRE", c.Expire(ctx, "ex", time.Minute).Val(), true)
+	check("TTL after EXPIRE", c.TTL(ctx, "ex").Val(), time.Minute)
+	check("EXPIRE NX", c.ExpireNX(ctx, "ex", time.Hour).Val(), false)
+	check("EXPIRE GT", c.ExpireGT(ctx, "ex", time.Hour).Val(), true)
+	check("PEXPIRE", c.PExpire(ctx, "ex", 2500*time.Millisecond).Val(), true)
+	check("PTTL after PEXPIRE", c.PTTL(ctx, "ex").Val(), 2500*time.Millisecond)
+	check("TTL no expiry", c.TTL(ctx, "fresh").Val(), time.Duration(-1))
+	check("TTL missing", c.TTL(ctx, "missing").Val(), time.Duration(-2))
 
 	check("EXISTS", c.Exists(ctx, "k", "k", "missing").Val(), int64(2))
 	check("DEL", c.Del(ctx, "k", "missing").Val(), int64(1))
@@ -96,7 +110,7 @@ func TestWithRedisClient(t *testing.T) {
 // once. If INCR read and wrote in two separate locked steps, two clients
 // could both read 5 and both write 6, and the total would come out short.
 func TestConcurrentIncrNeverLosesCounts(t *testing.T) {
-	c := newRedisClient(t)
+	c := newRedisClient(t, store.New())
 	ctx := context.Background()
 	const workers, each = 1000, 10
 

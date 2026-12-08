@@ -2,6 +2,7 @@ package commands
 
 import (
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Yashvardhan0505/mini-redis/internal/store"
@@ -150,5 +151,90 @@ func TestUnknownCommandCountsBytesLikeRedis(t *testing.T) {
 	want = "ERR unknown command 'a', with args beginning with: 'c' "
 	if got != want {
 		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+// TestExpiryCommands runs in order on a fake clock: "advance" moves time
+// forward (in ms) before the command, so nothing sleeps. Expected replies
+// follow Redis 7's expire.c.
+func TestExpiryCommands(t *testing.T) {
+	const (
+		one        = ":1\r\n"
+		zero       = ":0\r\n"
+		null       = "$-1\r\n"
+		ok         = "+OK\r\n"
+		notInt     = "-ERR value is not an integer or out of range\r\n"
+		nxConflict = "-ERR NX and XX, GT or LT options at the same time are not compatible\r\n"
+		gtltErr    = "-ERR GT and LT options at the same time are not compatible\r\n"
+	)
+	tests := []struct {
+		advance int64
+		args    []string
+		want    string
+	}{
+		{0, []string{"TTL", "k"}, ":-2\r\n"},
+		{0, []string{"SET", "k", "v"}, ok},
+		{0, []string{"TTL", "k"}, ":-1\r\n"},
+		{0, []string{"PTTL", "k"}, ":-1\r\n"},
+		{0, []string{"EXPIRE", "k", "10"}, one},
+		{0, []string{"TTL", "k"}, ":10\r\n"},
+		{0, []string{"PTTL", "k"}, ":10000\r\n"},
+		// TTL rounds to the nearest second, like Redis: (ms+500)/1000.
+		{1500, []string{"PTTL", "k"}, ":8500\r\n"},
+		{0, []string{"TTL", "k"}, ":9\r\n"},
+		{1, []string{"TTL", "k"}, ":8\r\n"},
+		{0, []string{"EXPIRE", "missing", "10"}, zero},
+		// NX / XX / GT / LT
+		{0, []string{"EXPIRE", "k", "10", "NX"}, zero},
+		{0, []string{"EXPIRE", "k", "100", "xx"}, one},
+		{0, []string{"EXPIRE", "k", "50", "GT"}, zero},
+		{0, []string{"EXPIRE", "k", "200", "GT"}, one},
+		{0, []string{"EXPIRE", "k", "300", "LT"}, zero},
+		{0, []string{"EXPIRE", "k", "20", "LT"}, one},
+		{0, []string{"EXPIRE", "k", "30", "XX", "GT"}, one},
+		{0, []string{"TTL", "k"}, ":30\r\n"},
+		{0, []string{"SET", "p", "v"}, ok}, // no expiry counts as infinite
+		{0, []string{"EXPIRE", "p", "10", "GT"}, zero},
+		{0, []string{"EXPIRE", "p", "10", "XX"}, zero},
+		{0, []string{"EXPIRE", "p", "10", "LT"}, one},
+		{0, []string{"EXPIRE", "p", "10", "NX"}, zero},
+		// Errors, in Redis's order: options, then the number, then the range.
+		{0, []string{"EXPIRE", "k", "10", "NX", "XX"}, nxConflict},
+		{0, []string{"EXPIRE", "k", "10", "NX", "GT"}, nxConflict},
+		{0, []string{"EXPIRE", "k", "10", "GT", "LT"}, gtltErr},
+		{0, []string{"EXPIRE", "k", "10", "FOO"}, "-ERR Unsupported option FOO\r\n"},
+		{0, []string{"EXPIRE", "k", "abc", "FOO"}, "-ERR Unsupported option FOO\r\n"},
+		{0, []string{"EXPIRE", "k", "abc"}, notInt},
+		{0, []string{"EXPIRE", "k", "9223372036854775807"}, "-ERR invalid expire time in 'expire' command\r\n"},
+		{0, []string{"PEXPIRE", "k", "9223372036854775807"}, "-ERR invalid expire time in 'pexpire' command\r\n"},
+		{0, []string{"EXPIRE"}, "-ERR wrong number of arguments for 'expire' command\r\n"},
+		{0, []string{"TTL"}, "-ERR wrong number of arguments for 'ttl' command\r\n"},
+		{0, []string{"TTL", "k"}, ":30\r\n"}, // none of the errors changed it
+		// PEXPIRE, and a time that is already due deletes the key.
+		{0, []string{"PEXPIRE", "k", "1500"}, one},
+		{0, []string{"PTTL", "k"}, ":1500\r\n"},
+		{0, []string{"EXPIRE", "k", "0"}, one},
+		{0, []string{"EXISTS", "k"}, zero},
+		{0, []string{"SET", "k", "v"}, ok},
+		{0, []string{"EXPIRE", "k", "-5"}, one},
+		{0, []string{"GET", "k"}, null},
+		// SET EX/PX use the same clock; INCR keeps the expiry; plain SET clears it.
+		{0, []string{"SET", "n", "1", "PX", "100"}, ok},
+		{0, []string{"INCR", "n"}, ":2\r\n"},
+		{0, []string{"PTTL", "n"}, ":100\r\n"},
+		{100, []string{"GET", "n"}, "$1\r\n2\r\n"}, // still alive at exactly its expiry time
+		{1, []string{"GET", "n"}, null},
+		{0, []string{"SET", "e", "v", "EX", "5"}, ok},
+		{0, []string{"SET", "e", "v"}, ok},
+		{0, []string{"TTL", "e"}, ":-1\r\n"},
+	}
+	var now atomic.Int64
+	now.Store(1_000_000)
+	db := store.NewWithClock(now.Load)
+	for _, tt := range tests {
+		now.Add(tt.advance)
+		if got := string(Execute(db, nil, tt.args)); got != tt.want {
+			t.Errorf("Execute(%q) = %q, want %q", tt.args, got, tt.want)
+		}
 	}
 }
