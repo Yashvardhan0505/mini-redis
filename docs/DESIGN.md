@@ -45,7 +45,8 @@ Key decisions:
 | Group | Commands | Step |
 |---|---|---|
 | Connection | `PING`, `ECHO` | 2 |
-| Strings | `GET`, `SET` (`EX`, `PX`, `NX`, `XX`), `DEL`, `EXISTS`, `INCR`, `KEYS` | 4 |
+| Strings | Plain `GET`, `SET` (needed to test the shared store) | 3 |
+| Strings | `SET` options (`EX`, `PX`, `NX`, `XX`), `DEL`, `EXISTS`, `INCR`, `KEYS` | 4 |
 | Expiry | `EXPIRE`, `TTL` | 5 |
 | One extra type | Lists (`LPUSH`, `RPOP`, `LRANGE`) or hashes (`HSET`, `HGET`) — decide at step 7 | 7 |
 

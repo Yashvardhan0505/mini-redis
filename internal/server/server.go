@@ -10,6 +10,7 @@ import (
 
 	"github.com/Yashvardhan0505/mini-redis/internal/commands"
 	"github.com/Yashvardhan0505/mini-redis/internal/resp"
+	"github.com/Yashvardhan0505/mini-redis/internal/store"
 )
 
 const (
@@ -22,9 +23,10 @@ const (
 const maxQueryBuffer = 1 << 30
 
 // Serve accepts connections on ln until it is closed, one goroutine per client.
+// All clients share db.
 // Other accept errors (such as "too many open files") are logged and retried,
 // so one failed connection never stops the server.
-func Serve(ln net.Listener) error {
+func Serve(ln net.Listener, db *store.Store) error {
 	for {
 		conn, err := ln.Accept()
 		if errors.Is(err, net.ErrClosed) {
@@ -35,14 +37,14 @@ func Serve(ln net.Listener) error {
 			time.Sleep(10 * time.Millisecond) // give the system a moment to free resources
 			continue
 		}
-		go handle(conn, maxQueryBuffer)
+		go handle(conn, db, maxQueryBuffer)
 	}
 }
 
 // handle reads commands from one client and writes the replies. All replies
 // for one read are sent in a single write, so pipelined commands are cheap.
 // A client whose unfinished command needs more than maxQuery bytes is closed.
-func handle(conn net.Conn, maxQuery int) {
+func handle(conn net.Conn, db *store.Store, maxQuery int) {
 	defer conn.Close()
 	buf := make([]byte, 0, readSize)
 	var out []byte
@@ -71,7 +73,7 @@ func handle(conn net.Conn, maxQuery int) {
 			}
 			pos += used
 			if args != nil {
-				out = commands.Execute(out, args)
+				out = commands.Execute(db, out, args)
 			}
 		}
 		buf = buf[:copy(buf, buf[pos:])] // keep only the unparsed tail

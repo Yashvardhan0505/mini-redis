@@ -6,23 +6,26 @@ import (
 	"strings"
 
 	"github.com/Yashvardhan0505/mini-redis/internal/resp"
+	"github.com/Yashvardhan0505/mini-redis/internal/store"
 )
 
 type command struct {
 	// arity follows Redis: n > 0 means exactly n args (name included),
 	// n < 0 means at least -n.
 	arity int
-	run   func(out []byte, args []string) []byte
+	run   func(db *store.Store, out []byte, args []string) []byte
 }
 
 var table = map[string]command{
 	"ping": {-1, ping},
 	"echo": {2, echo},
+	"get":  {2, get},
+	"set":  {-3, set},
 }
 
-// Execute runs one command and appends its reply to out.
+// Execute runs one command against db and appends its reply to out.
 // args[0] is the command name, matched case-insensitively like Redis.
-func Execute(out []byte, args []string) []byte {
+func Execute(db *store.Store, out []byte, args []string) []byte {
 	name := strings.ToLower(args[0])
 	cmd, ok := table[name]
 	if !ok {
@@ -31,10 +34,10 @@ func Execute(out []byte, args []string) []byte {
 	if (cmd.arity > 0 && len(args) != cmd.arity) || len(args) < -cmd.arity {
 		return resp.AppendError(out, fmt.Sprintf("ERR wrong number of arguments for '%s' command", name))
 	}
-	return cmd.run(out, args)
+	return cmd.run(db, out, args)
 }
 
-func ping(out []byte, args []string) []byte {
+func ping(_ *store.Store, out []byte, args []string) []byte {
 	switch len(args) {
 	case 1:
 		return resp.AppendSimple(out, "PONG")
@@ -45,8 +48,25 @@ func ping(out []byte, args []string) []byte {
 	}
 }
 
-func echo(out []byte, args []string) []byte {
+func echo(_ *store.Store, out []byte, args []string) []byte {
 	return resp.AppendBulk(out, args[1])
+}
+
+func get(db *store.Store, out []byte, args []string) []byte {
+	v, ok := db.Get(args[1])
+	if !ok {
+		return resp.AppendNull(out)
+	}
+	return resp.AppendBulk(out, v)
+}
+
+// set handles plain SET key value; the EX/PX/NX/XX options come in step 4.
+func set(db *store.Store, out []byte, args []string) []byte {
+	if len(args) > 3 {
+		return resp.AppendError(out, "ERR syntax error")
+	}
+	db.Set(args[1], args[2])
+	return resp.AppendSimple(out, "OK")
 }
 
 // unknownCommand builds Redis's exact message, which shows at most ~128

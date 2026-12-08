@@ -7,6 +7,7 @@ import (
 	"net"
 
 	"github.com/Yashvardhan0505/mini-redis/internal/server"
+	"github.com/Yashvardhan0505/mini-redis/internal/store"
 )
 
 func main() {
@@ -18,5 +19,5 @@ func main() {
 		log.Fatal(err)
 	}
 	log.Printf("mini-redis listening on %s", ln.Addr())
-	log.Fatal(server.Serve(ln))
+	log.Fatal(server.Serve(ln, store.New()))
 }
