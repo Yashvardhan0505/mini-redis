@@ -52,6 +52,92 @@ func TestUnknownCommandIsTruncated(t *testing.T) {
 	}
 }
 
+// TestStringCommands runs in order against one store. Expected replies are
+// what real Redis 7 sends for the same commands.
+func TestStringCommands(t *testing.T) {
+	const (
+		ok        = "+OK\r\n"
+		null      = "$-1\r\n"
+		syntaxErr = "-ERR syntax error\r\n"
+		notInt    = "-ERR value is not an integer or out of range\r\n"
+		badExpire = "-ERR invalid expire time in 'set' command\r\n"
+	)
+	tests := []struct {
+		args []string
+		want string
+	}{
+		// SET NX / XX
+		{[]string{"SET", "k", "v1", "NX"}, ok},
+		{[]string{"SET", "k", "v2", "nx"}, null},
+		{[]string{"GET", "k"}, "$2\r\nv1\r\n"},
+		{[]string{"SET", "k", "v3", "XX"}, ok},
+		{[]string{"GET", "k"}, "$2\r\nv3\r\n"},
+		{[]string{"SET", "nokey", "v", "XX"}, null},
+		{[]string{"EXISTS", "nokey"}, ":0\r\n"},
+		{[]string{"SET", "nx2", "v", "NX", "NX"}, ok}, // repeating a flag is allowed
+		{[]string{"SET", "k", "v", "NX", "XX"}, syntaxErr},
+		{[]string{"SET", "k", "v", "XX", "NX"}, syntaxErr},
+		// SET EX / PX
+		{[]string{"SET", "k", "v", "EX"}, syntaxErr},
+		{[]string{"SET", "k", "v", "EX", "10", "PX", "100"}, syntaxErr},
+		{[]string{"SET", "k", "v", "PX", "100", "EX", "10"}, syntaxErr},
+		{[]string{"SET", "k", "v", "EX", "10", "EX", "20"}, ok},
+		{[]string{"SET", "k", "v", "ex", "10", "xx"}, ok},
+		{[]string{"SET", "k", "v", "EX", "abc"}, notInt},
+		{[]string{"SET", "k", "v", "EX", "1.5"}, notInt},
+		{[]string{"SET", "k", "v", "EX", "+5"}, notInt},
+		{[]string{"SET", "k", "v", "EX", "0"}, badExpire},
+		{[]string{"SET", "k", "v", "PX", "-5"}, badExpire},
+		{[]string{"SET", "k", "v", "EX", "9223372036854775807"}, badExpire},
+		{[]string{"SET", "k", "v", "PX", "9223372036854775807"}, badExpire},
+		{[]string{"SET", "k", "v", "EX", "abc", "BOGUS"}, syntaxErr}, // syntax is checked first
+		{[]string{"SET", "k", "v", "GET"}, syntaxErr},                // out of scope
+		{[]string{"SET", "k", "v", "KEEPTTL"}, syntaxErr},            // out of scope
+		// DEL / EXISTS
+		{[]string{"SET", "a", "1"}, ok},
+		{[]string{"EXISTS", "a", "a", "nokey"}, ":2\r\n"},
+		{[]string{"DEL", "a", "nokey", "a"}, ":1\r\n"},
+		{[]string{"EXISTS", "a"}, ":0\r\n"},
+		{[]string{"DEL"}, "-ERR wrong number of arguments for 'del' command\r\n"},
+		{[]string{"EXISTS"}, "-ERR wrong number of arguments for 'exists' command\r\n"},
+		// INCR
+		{[]string{"INCR", "n"}, ":1\r\n"},
+		{[]string{"INCR", "n"}, ":2\r\n"},
+		{[]string{"GET", "n"}, "$1\r\n2\r\n"},
+		{[]string{"SET", "n", "-1"}, ok},
+		{[]string{"INCR", "n"}, ":0\r\n"},
+		{[]string{"SET", "n", "-9223372036854775808"}, ok},
+		{[]string{"INCR", "n"}, ":-9223372036854775807\r\n"},
+		{[]string{"SET", "n", "9223372036854775807"}, ok},
+		{[]string{"INCR", "n"}, "-ERR increment or decrement would overflow\r\n"},
+		{[]string{"GET", "n"}, "$19\r\n9223372036854775807\r\n"}, // unchanged after the error
+		{[]string{"SET", "n", "abc"}, ok},
+		{[]string{"INCR", "n"}, notInt},
+		{[]string{"SET", "n", " 1"}, ok},
+		{[]string{"INCR", "n"}, notInt},
+		{[]string{"SET", "n", "01"}, ok},
+		{[]string{"INCR", "n"}, notInt},
+		{[]string{"SET", "n", "99999999999999999999"}, ok},
+		{[]string{"INCR", "n"}, notInt},
+		{[]string{"INCR"}, "-ERR wrong number of arguments for 'incr' command\r\n"},
+		// KEYS (one match only, since the order of several is not fixed)
+		{[]string{"KEYS", "h?llo"}, "*0\r\n"},
+		{[]string{"SET", "hello", "1"}, ok},
+		{[]string{"SET", "help", "1"}, ok},
+		{[]string{"KEYS", "h?llo"}, "*1\r\n$5\r\nhello\r\n"},
+		{[]string{"KEYS", "hel[p]"}, "*1\r\n$4\r\nhelp\r\n"},
+		{[]string{"KEYS"}, "-ERR wrong number of arguments for 'keys' command\r\n"},
+		// Only ASCII letters fold: the Kelvin sign is not a K.
+		{[]string{"KEYS", "*"}, "-ERR unknown command 'KEYS', with args beginning with: '*' \r\n"},
+	}
+	db := store.New()
+	for _, tt := range tests {
+		if got := string(Execute(db, nil, tt.args)); got != tt.want {
+			t.Errorf("Execute(%q) = %q, want %q", tt.args, got, tt.want)
+		}
+	}
+}
+
 // Redis counts bytes (é is 2) and stops at a zero byte, like C's printf.
 func TestUnknownCommandCountsBytesLikeRedis(t *testing.T) {
 	accents := strings.Repeat("é", 100) // 200 bytes

@@ -19,6 +19,8 @@ jobs:
         run: go test -race ./...
       - name: fuzz RESP parser (30s)
         run: go test -run='^$' -fuzz=FuzzParseCommand -fuzztime=30s ./internal/resp
+      - name: fuzz KEYS pattern matcher (15s)
+        run: go test -run='^$' -fuzz=FuzzGlobMatch -fuzztime=15s ./internal/commands
       - name: real redis-cli gets PONG
         run: |
           sudo apt-get -qq update && sudo apt-get -qq install -y redis-tools

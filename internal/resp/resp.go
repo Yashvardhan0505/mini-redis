@@ -99,20 +99,24 @@ func readCount(buf []byte, start int, tooBig, invalid error) (n int64, next int,
 		}
 		return 0, 0, nil
 	}
-	n, ok := parseInt(line[:i])
+	n, ok := ParseInt(line[:i])
 	if !ok {
 		return 0, 0, invalid
 	}
 	return n, start + i + 2, nil
 }
 
-// parseInt is strict like Redis's string2ll: no '+', no leading zeros, no "-0".
-func parseInt(b []byte) (int64, bool) {
+// ParseInt is strict like Redis's string2ll: no '+', no spaces, no leading
+// zeros, no "-0", and it must fit in an int64. INCR and SET EX use it too.
+func ParseInt[T string | []byte](b T) (int64, bool) {
 	if len(b) == 1 && b[0] == '0' {
 		return 0, true
 	}
-	digits := bytes.TrimPrefix(b, []byte("-"))
-	if len(digits) == 0 || digits[0] < '1' || digits[0] > '9' {
+	first := 0
+	if len(b) > 0 && b[0] == '-' {
+		first = 1
+	}
+	if len(b) <= first || b[first] < '1' || b[first] > '9' {
 		return 0, false
 	}
 	n, err := strconv.ParseInt(string(b), 10, 64)

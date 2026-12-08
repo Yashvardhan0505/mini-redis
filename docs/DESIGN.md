@@ -47,6 +47,10 @@ Key decisions:
 | Connection | `PING`, `ECHO` | 2 |
 | Strings | Plain `GET`, `SET` (needed to test the shared store) | 3 |
 | Strings | `SET` options (`EX`, `PX`, `NX`, `XX`), `DEL`, `EXISTS`, `INCR`, `KEYS` | 4 |
+
+`SET`'s other options (`GET`, `EXAT`, `PXAT`, `KEEPTTL`) are out of scope and get
+`ERR syntax error`. Keys with `EX`/`PX` expire lazily (on access) from step 4;
+step 5 adds background expiry and a test clock.
 | Expiry | `EXPIRE`, `TTL` | 5 |
 | One extra type | Lists (`LPUSH`, `RPOP`, `LRANGE`) or hashes (`HSET`, `HGET`) — decide at step 7 | 7 |
 
