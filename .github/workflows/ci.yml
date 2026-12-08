@@ -19,3 +19,11 @@ jobs:
         run: go test -race ./...
       - name: fuzz RESP parser (30s)
         run: go test -run='^$' -fuzz=FuzzParseCommand -fuzztime=30s ./internal/resp
+      - name: real redis-cli gets PONG
+        run: |
+          sudo apt-get -qq update && sudo apt-get -qq install -y redis-tools
+          go build -o mini-redis ./cmd/mini-redis
+          ./mini-redis -addr :6380 &
+          sleep 1
+          test "$(redis-cli -p 6380 ping)" = PONG
+          test "$(redis-cli -p 6380 echo hello)" = hello
