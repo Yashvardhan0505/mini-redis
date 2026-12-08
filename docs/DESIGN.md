@@ -49,7 +49,7 @@ Key decisions:
 | Strings | `SET` options (`EX`, `PX`, `NX`, `XX`), `DEL`, `EXISTS`, `INCR`, `KEYS` | 4 |
 | Expiry | `EXPIRE`, `PEXPIRE` (with `NX`, `XX`, `GT`, `LT`), `TTL`, `PTTL` | 5 |
 | Absolute times (used by the AOF) | `SET` `EXAT`/`PXAT`, `EXPIREAT`, `PEXPIREAT` | 6 |
-| One extra type | Lists (`LPUSH`, `RPOP`, `LRANGE`) or hashes (`HSET`, `HGET`) — decide at step 7 | 7 |
+| Lists | `LPUSH`, `RPUSH`, `LPOP`, `RPOP` (with count), `LRANGE`, `LLEN`, plus `TYPE` | 7 |
 
 `SET`'s other options (`GET`, `KEEPTTL`) are out of scope and get
 `ERR syntax error`.
@@ -70,14 +70,18 @@ so the file gets changes in the exact order they happened. Each change is
 logged by its effect with absolute times: `SET k v [PXAT ms]` (also for
 `INCR`), `PEXPIREAT k ms`, `DEL k`. Replaying them later gives the same keys
 however much time has passed, and keys whose time ran out while the server
-was down expire again on load. Expiry itself is not logged for that reason.
+was down expire again on load. List commands are logged as they ran
+(`LPUSH k a b`, `LPOP k 2`). A key removed because it expired is logged as
+`DEL`, like Redis: replay pauses expiry, so without it a later `LPUSH` that
+re-created the key would push onto the old list.
 
 The server calls the log's `Flush` before every reply. It hands the new
 commands to the operating system, so killing the process never loses an
 acknowledged write. Under `always` it also fsyncs, without holding the lock,
 and clients that reply meanwhile share the next fsync (group commit). Under
 `everysec` a background fsync runs once a second, so a power cut can lose
-about a second. A failed write or fsync is permanent: the client is
+about a second. It runs under `always` too, for changes no reply flushes,
+such as the `DEL`s of keys that expire on an idle server. A failed write or fsync is permanent: the client is
 disconnected without its reply, and so is every later one.
 
 On load, a command cut off at the end of the file (a crash mid-write) is
@@ -95,6 +99,13 @@ file gets the snapshot, then the side buffer, is fsynced, and replaces the
 old one (closed first, because Windows cannot replace an open file). A failed
 automatic rewrite is tried again only when the file doubles again, since
 each try pauses clients.
+
+Each key holds a string or a list. A list is a double-ended queue made of
+two slices, `front` (the first items, reversed) and `back`, so pushes and
+pops at both ends and any index are O(1), and LRANGE copies only the range.
+An emptied list is deleted, and using a command on the wrong type returns
+Redis's `WRONGTYPE` error; `SET`, `DEL`, `EXISTS`, `EXPIRE` and `TTL` work on
+any type, as in Redis.
 
 Unknown commands return Redis's exact error: `ERR unknown command '<name>', with args beginning with: ...`
 

@@ -26,7 +26,7 @@ func TestExpiredKeysAreGone(t *testing.T) {
 	s.Set("long", "v", SetOptions{ExpireAt: now.Load() + 60_000})
 	now.Add(11)
 
-	if _, ok := s.Get("short"); ok {
+	if _, ok, _ := s.Get("short"); ok {
 		t.Error("Get returned an expired key")
 	}
 	if n := s.Exists("short", "long"); n != 1 {
@@ -45,11 +45,11 @@ func TestExpiryBoundaryMatchesRedis(t *testing.T) {
 	s, now := fakeStore()
 	s.Set("k", "v", SetOptions{ExpireAt: now.Load() + 10})
 	now.Add(10)
-	if _, ok := s.Get("k"); !ok {
+	if _, ok, _ := s.Get("k"); !ok {
 		t.Fatal("gone at now == expireAt; Redis keeps it")
 	}
 	now.Add(1)
-	if _, ok := s.Get("k"); ok {
+	if _, ok, _ := s.Get("k"); ok {
 		t.Fatal("still there at now > expireAt")
 	}
 }
@@ -58,7 +58,7 @@ func TestUpdateKeepsExpiry(t *testing.T) {
 	s, now := fakeStore()
 	s.Set("k", "1", SetOptions{ExpireAt: now.Load() + 5000})
 	s.Update("k", func(old string, _ bool) (string, error) { return old + "0", nil })
-	if v, _ := s.Get("k"); v != "10" || s.TTL("k") != 5000 {
+	if v, _, _ := s.Get("k"); v != "10" || s.TTL("k") != 5000 {
 		t.Fatalf("got %q with TTL %d, want 10 with TTL 5000", v, s.TTL("k"))
 	}
 }

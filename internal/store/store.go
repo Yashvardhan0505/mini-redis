@@ -14,7 +14,7 @@ type Store struct {
 	mu sync.Mutex
 	// shortcut: Go maps never shrink, so after mass deletes data keeps its peak
 	// memory; rebuild it like expires if step 9's profiling shows it matters.
-	data    map[string]string
+	data    map[string]any   // each value is a string or a *list
 	expires map[string]int64 // key -> expiry in Unix ms, only for keys that have one
 	// expiresPeak is the most entries expires has held since it was last
 	// rebuilt; see shrinkExpires.
@@ -31,7 +31,7 @@ func New() *Store {
 // NewWithClock returns an empty store that reads time from now (Unix ms),
 // so tests can move time forward instantly instead of sleeping.
 func NewWithClock(now func() int64) *Store {
-	return &Store{data: make(map[string]string), expires: make(map[string]int64), now: now}
+	return &Store{data: make(map[string]any), expires: make(map[string]int64), now: now}
 }
 
 // Now returns the store's current time in Unix milliseconds.
@@ -56,21 +56,29 @@ func (s *Store) setExpire(key string, at int64) {
 // lookup returns key's value, deleting it first if it has expired at time now
 // (lazy expiry, like Redis). Each method reads the clock once and passes it
 // here, like Redis's one time snapshot per command. The caller must hold s.mu.
-func (s *Store) lookup(key string, now int64) (string, bool) {
+func (s *Store) lookup(key string, now int64) (any, bool) {
 	if at, ok := s.expires[key]; ok && isExpired(at, now) {
-		s.remove(key)
-		return "", false
+		s.expireKey(key)
+		return nil, false
 	}
 	v, ok := s.data[key]
 	return v, ok
 }
 
+// expireKey deletes a key whose time is up and logs a DEL, like Redis. Without
+// the DEL, a replay (which pauses expiry) would still hold the old list when a
+// later LPUSH re-created the key, and push onto it. The caller must hold s.mu.
+func (s *Store) expireKey(key string) {
+	s.remove(key)
+	s.record("DEL", key)
+}
+
 // SetLog makes every change call log under the lock, so a log such as the AOF
-// sees changes in the exact order they happened. Changes are logged by their
-// effect (SET with an absolute expiry, PEXPIREAT, DEL), so replaying them
-// later rebuilds the same keys however much time has passed. Expiry is not
-// logged: the absolute times expire the keys again on replay. Call SetLog
-// before the store is shared.
+// sees changes in the exact order they happened. Strings and expiries are
+// logged by their effect (SET with an absolute expiry, PEXPIREAT), so
+// replaying them later gives the same keys however much time has passed;
+// list commands and deletions (DEL, also for expired keys) are logged as they
+// ran. Call SetLog before the store is shared.
 func (s *Store) SetLog(log func(args ...string)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -78,8 +86,8 @@ func (s *Store) SetLog(log func(args ...string)) {
 }
 
 // Load runs fn with expiry paused, like Redis while it loads its AOF: the
-// clock reads as 0 (1970; logged times are always later), so no key counts as expired and a past
-// PEXPIREAT only sets the expiry. Otherwise "SET k v PXAT <past>" then a
+// clock reads as 0 (1970; logged times are always later), so no key counts as
+// expired and a past PEXPIREAT only sets the expiry. Otherwise "SET k v PXAT <past>" then a
 // later PEXPIREAT that extended it would find the key gone. Keys whose time
 // is up expire normally afterwards. Call Load before the store is shared.
 func (s *Store) Load(fn func()) {
@@ -99,17 +107,26 @@ func (s *Store) record(args ...string) {
 // recordSet logs key's current value and expiry. The caller must hold s.mu.
 func (s *Store) recordSet(key string) {
 	if at, ok := s.expires[key]; ok {
-		s.record("SET", key, s.data[key], "PXAT", strconv.FormatInt(at, 10))
+		s.record("SET", key, s.data[key].(string), "PXAT", strconv.FormatInt(at, 10))
 	} else {
-		s.record("SET", key, s.data[key])
+		s.record("SET", key, s.data[key].(string))
 	}
 }
 
-// Get returns the value of key and whether it exists.
-func (s *Store) Get(key string) (string, bool) {
+// Get returns the value of key and whether it exists, or ErrWrongType if
+// key holds a list.
+func (s *Store) Get(key string) (string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.lookup(key, s.now())
+	v, ok := s.lookup(key, s.now())
+	if !ok {
+		return "", false, nil
+	}
+	str, isStr := v.(string)
+	if !isStr {
+		return "", false, ErrWrongType
+	}
+	return str, true, nil
 }
 
 // SetOptions are SET's conditions and expiry.
@@ -138,12 +155,16 @@ func (s *Store) Set(key, value string, opt SetOptions) bool {
 }
 
 // Update atomically replaces key's value with fn(old, exists), keeping any
-// expiry. If fn returns an error, nothing changes.
+// expiry. If fn returns an error, nothing changes. A list gets ErrWrongType.
 func (s *Store) Update(key string, fn func(old string, exists bool) (string, error)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	old, ok := s.lookup(key, s.now())
-	v, err := fn(old, ok)
+	str, isStr := old.(string)
+	if ok && !isStr {
+		return ErrWrongType
+	}
+	v, err := fn(str, ok)
 	if err != nil {
 		return err
 	}
@@ -225,10 +246,11 @@ func (s *Store) Expire(key string, at, now int64, allow func(current int64, hasT
 	return true
 }
 
-// Snapshot calls begin, then each for every live key (expireAt is 0 if it
-// has none), all under the lock, so it sees one moment and no change can slip
-// between begin and the keys.
-func (s *Store) Snapshot(begin func(), each func(key, value string, expireAt int64)) {
+// Snapshot calls begin, then each for every live key, all under the lock, so
+// it sees one moment and no change can slip between begin and the keys. A
+// string key comes with its value and items nil; a list key with its items
+// in order. expireAt is 0 if the key has no expiry.
+func (s *Store) Snapshot(begin func(), each func(key, value string, items []string, expireAt int64)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	begin()
@@ -238,7 +260,12 @@ func (s *Store) Snapshot(begin func(), each func(key, value string, expireAt int
 		if ok && isExpired(at, now) {
 			continue
 		}
-		each(k, v, at)
+		switch v := v.(type) {
+		case string:
+			each(k, v, nil, at)
+		case *list:
+			each(k, "", v.items(), at)
+		}
 	}
 }
 
@@ -282,7 +309,7 @@ func (s *Store) expireSample(n int) (sampled, expired int) {
 		}
 		sampled++
 		if isExpired(at, now) {
-			s.remove(k)
+			s.expireKey(k)
 			expired++
 		}
 	}

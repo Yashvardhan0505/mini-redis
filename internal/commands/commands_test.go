@@ -259,3 +259,90 @@ func TestExpiryCommands(t *testing.T) {
 		}
 	}
 }
+
+// TestListCommands runs in order. Expected replies follow Redis 7's t_list.c,
+// including which error wins when several apply.
+func TestListCommands(t *testing.T) {
+	const (
+		ok        = "+OK\r\n"
+		null      = "$-1\r\n"
+		nullArray = "*-1\r\n"
+		empty     = "*0\r\n"
+		notInt    = "-ERR value is not an integer or out of range\r\n"
+		negative  = "-ERR value is out of range, must be positive\r\n"
+		wrongType = "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n"
+	)
+	tests := []struct {
+		args []string
+		want string
+	}{
+		// Pushing: LPUSH adds one by one at the head, so the order flips.
+		{[]string{"LPUSH", "l", "a", "b", "c"}, ":3\r\n"},
+		{[]string{"RPUSH", "l", "d"}, ":4\r\n"},
+		{[]string{"LRANGE", "l", "0", "-1"}, "*4\r\n$1\r\nc\r\n$1\r\nb\r\n$1\r\na\r\n$1\r\nd\r\n"},
+		{[]string{"LLEN", "l"}, ":4\r\n"},
+		{[]string{"TYPE", "l"}, "+list\r\n"},
+		// LRANGE indexes: negative from the end, clamped, empty when crossed.
+		{[]string{"LRANGE", "l", "1", "2"}, "*2\r\n$1\r\nb\r\n$1\r\na\r\n"},
+		{[]string{"LRANGE", "l", "-2", "-1"}, "*2\r\n$1\r\na\r\n$1\r\nd\r\n"},
+		{[]string{"LRANGE", "l", "-100", "100"}, "*4\r\n$1\r\nc\r\n$1\r\nb\r\n$1\r\na\r\n$1\r\nd\r\n"},
+		{[]string{"LRANGE", "l", "4", "10"}, empty},
+		{[]string{"LRANGE", "l", "2", "1"}, empty},
+		{[]string{"LRANGE", "l", "-1", "-2"}, empty},
+		{[]string{"LRANGE", "l", "0", "-100"}, empty},
+		{[]string{"LRANGE", "l", "-9223372036854775808", "9223372036854775807"}, "*4\r\n$1\r\nc\r\n$1\r\nb\r\n$1\r\na\r\n$1\r\nd\r\n"},
+		{[]string{"LRANGE", "nokey", "0", "-1"}, empty},
+		{[]string{"LRANGE", "l", "x", "1"}, notInt},
+		{[]string{"LRANGE", "l", "0", "1.5"}, notInt},
+		// Popping: RPOP with a count gives the tail first; an emptied list is deleted.
+		{[]string{"LPOP", "l"}, "$1\r\nc\r\n"},
+		{[]string{"RPOP", "l"}, "$1\r\nd\r\n"},
+		{[]string{"LPOP", "l", "0"}, empty},
+		{[]string{"RPOP", "l", "5"}, "*2\r\n$1\r\na\r\n$1\r\nb\r\n"},
+		{[]string{"EXISTS", "l"}, ":0\r\n"},
+		{[]string{"TYPE", "l"}, "+none\r\n"},
+		{[]string{"LLEN", "l"}, ":0\r\n"},
+		{[]string{"LPOP", "l"}, null},
+		{[]string{"LPOP", "l", "2"}, nullArray},
+		{[]string{"RPOP", "l", "0"}, nullArray}, // missing key wins over count 0
+		{[]string{"RPUSH", "q", "1", "2", "3"}, ":3\r\n"},
+		{[]string{"LPOP", "q", "2"}, "*2\r\n$1\r\n1\r\n$1\r\n2\r\n"},
+		{[]string{"LPOP", "q", "-1"}, negative},
+		{[]string{"LPOP", "nokey", "-1"}, negative}, // the count is checked before the key
+		{[]string{"LPOP", "q", "x"}, notInt},
+		{[]string{"LPOP", "q", "1", "2"}, "-ERR wrong number of arguments for 'lpop' command\r\n"},
+		{[]string{"rpop", "q", "1", "2"}, "-ERR wrong number of arguments for 'rpop' command\r\n"},
+		{[]string{"LPUSH", "q"}, "-ERR wrong number of arguments for 'lpush' command\r\n"},
+		{[]string{"LRANGE", "q", "0"}, "-ERR wrong number of arguments for 'lrange' command\r\n"},
+		// WRONGTYPE both ways. SET, DEL, EXISTS, EXPIRE and TTL work on any type.
+		{[]string{"SET", "s", "v"}, ok},
+		{[]string{"TYPE", "s"}, "+string\r\n"},
+		{[]string{"LPUSH", "s", "x"}, wrongType},
+		{[]string{"RPUSH", "s", "x"}, wrongType},
+		{[]string{"LPOP", "s"}, wrongType},
+		{[]string{"RPOP", "s", "0"}, wrongType}, // the type is checked before count 0
+		{[]string{"LRANGE", "s", "0", "-1"}, wrongType},
+		{[]string{"LRANGE", "s", "x", "-1"}, notInt}, // numbers are checked first
+		{[]string{"LLEN", "s"}, wrongType},
+		{[]string{"GET", "s"}, "$1\r\nv\r\n"}, // unchanged
+		{[]string{"RPUSH", "l2", "x"}, ":1\r\n"},
+		{[]string{"GET", "l2"}, wrongType},
+		{[]string{"INCR", "l2"}, wrongType},
+		{[]string{"LRANGE", "l2", "0", "-1"}, "*1\r\n$1\r\nx\r\n"}, // unchanged
+		{[]string{"SET", "l2", "v", "NX"}, null},                   // a list counts as existing
+		{[]string{"EXPIRE", "l2", "10"}, ":1\r\n"},
+		{[]string{"TTL", "l2"}, ":10\r\n"},
+		{[]string{"SET", "l2", "v"}, ok}, // SET replaces any type
+		{[]string{"TYPE", "l2"}, "+string\r\n"},
+		{[]string{"TTL", "l2"}, ":-1\r\n"},
+		{[]string{"RPUSH", "l3", "x"}, ":1\r\n"},
+		{[]string{"DEL", "l3"}, ":1\r\n"},
+		{[]string{"TYPE", "nokey"}, "+none\r\n"},
+	}
+	db := store.NewWithClock(func() int64 { return 1_000_000 })
+	for _, tt := range tests {
+		if got := string(Execute(db, nil, tt.args)); got != tt.want {
+			t.Errorf("Execute(%q) = %q, want %q", tt.args, got, tt.want)
+		}
+	}
+}

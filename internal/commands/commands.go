@@ -36,6 +36,14 @@ var table = map[string]command{
 	"pexpireat": {-3, expire(1, true)},
 	"ttl":       {2, ttl(1000)},
 	"pttl":      {2, ttl(1)},
+	// Lists.
+	"lpush":  {-3, push(true)},
+	"rpush":  {-3, push(false)},
+	"lpop":   {-2, pop(true)},
+	"rpop":   {-2, pop(false)},
+	"lrange": {4, lrange},
+	"llen":   {2, llen},
+	"type":   {2, typ},
 }
 
 // Execute runs one command against db and appends its reply to out.
@@ -68,7 +76,10 @@ func echo(_ *store.Store, out []byte, args []string) []byte {
 }
 
 func get(db *store.Store, out []byte, args []string) []byte {
-	v, ok := db.Get(args[1])
+	v, ok, err := db.Get(args[1])
+	if err != nil {
+		return resp.AppendError(out, err.Error())
+	}
 	if !ok {
 		return resp.AppendNull(out)
 	}
@@ -166,12 +177,7 @@ func keys(db *store.Store, out []byte, args []string) []byte {
 	if pattern == "*" { // Redis's shortcut; also lists the empty key "", which the matcher would not
 		match = func(string) bool { return true }
 	}
-	ks := db.Keys(match)
-	out = resp.AppendArray(out, len(ks))
-	for _, k := range ks {
-		out = resp.AppendBulk(out, k)
-	}
-	return out
+	return appendBulks(out, db.Keys(match))
 }
 
 // expire builds EXPIRE (unit 1000) and PEXPIRE (unit 1), and with absolute

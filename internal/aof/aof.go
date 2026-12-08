@@ -90,9 +90,9 @@ func Open(path string, policy Policy, db *store.Store) (*Log, error) {
 	l := &Log{path: path, policy: policy, db: db, stop: make(chan struct{}),
 		f: f, size: size, base: size, rewriteMin: rewriteMinSize}
 	db.SetLog(l.append)
-	if policy == EverySec {
-		go l.syncEverySecond()
-	}
+	// Also under Always: changes no reply flushes (expiry's DELs on an idle
+	// server) would otherwise wait in memory.
+	go l.syncEverySecond()
 	return l, nil
 }
 
@@ -242,7 +242,7 @@ func (l *Log) syncEverySecond() {
 }
 
 // Rewrite replaces the file with the shortest one that rebuilds the current
-// keys: one SET per key. Clients keep running while it works. It also runs on
+// keys: one SET per string, RPUSH (and PEXPIREAT) per list. Clients keep running while it works. It also runs on
 // its own when the file has doubled since the last rewrite (from 64 MB).
 func (l *Log) Rewrite() error {
 	l.rewriteMu.Lock()
@@ -261,10 +261,21 @@ func (l *Log) rewrite() (err error) {
 		l.mu.Lock()
 		l.rewriting, l.side = true, nil
 		l.mu.Unlock()
-	}, func(key, value string, expireAt int64) {
-		if expireAt == 0 {
+	}, func(key, value string, items []string, expireAt int64) {
+		switch {
+		case items != nil:
+			// RPUSH in batches of 64, like Redis, so no single command is huge.
+			for len(items) > 0 {
+				n := min(len(items), 64)
+				snap = appendCommand(snap, append([]string{"RPUSH", key}, items[:n]...)...)
+				items = items[n:]
+			}
+			if expireAt != 0 {
+				snap = appendCommand(snap, "PEXPIREAT", key, strconv.FormatInt(expireAt, 10))
+			}
+		case expireAt == 0:
 			snap = appendCommand(snap, "SET", key, value)
-		} else {
+		default:
 			snap = appendCommand(snap, "SET", key, value, "PXAT", strconv.FormatInt(expireAt, 10))
 		}
 	})

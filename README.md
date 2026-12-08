@@ -57,8 +57,15 @@ go test -run='^$' -fuzz=FuzzParseCommand ./internal/resp   # fuzz the protocol p
 | `KEYS pattern` | Redis glob syntax: `*`, `?`, `[abc]`, `[^a]`, `[a-z]`, `\x` |
 | `EXPIRE key seconds [NX\|XX\|GT\|LT]` | Also `PEXPIRE` in milliseconds, and `EXPIREAT`/`PEXPIREAT` with a Unix time. A time in the past deletes the key |
 | `TTL key` | Seconds left; `-1` = no expiry, `-2` = no such key. Also `PTTL` in milliseconds |
+| `TYPE key` | `string`, `list` or `none` |
+| `LPUSH key element [element ...]` | Also `RPUSH` at the tail. Returns the new length |
+| `LPOP key [count]` | Also `RPOP` from the tail. An emptied list is deleted |
+| `LRANGE key start stop` | Negative indexes count from the end: `LRANGE key 0 -1` is the whole list |
+| `LLEN key` | |
 
-Error messages match real Redis word for word, for example
+Using a command on the wrong type of key (`GET` on a list, `LPUSH` on a
+string) gets Redis's `WRONGTYPE Operation against a key holding the wrong kind
+of value`. Error messages match real Redis word for word, for example
 `ERR wrong number of arguments for 'get' command` and
 `ERR value is not an integer or out of range`.
 
@@ -75,7 +82,7 @@ client ──TCP──> server ──bytes──> resp.ParseCommand ──args�
 | [`internal/resp`](internal/resp) | Parses commands and encodes replies. Bytes in, bytes out, no networking. |
 | [`internal/server`](internal/server) | Accepts TCP connections, one goroutine per client. |
 | [`internal/commands`](internal/commands) | The command table, argument checks and Redis-exact errors. |
-| [`internal/store`](internal/store) | The keyspace shared by all clients, guarded by one mutex. |
+| [`internal/store`](internal/store) | The keyspace (strings and lists) shared by all clients, guarded by one mutex. |
 | [`internal/aof`](internal/aof) | The append-only file: logs every change, replays it on start, compacts it. |
 | [`cmd/mini-redis`](cmd/mini-redis) | `main`: flags and wiring. |
 
@@ -109,6 +116,9 @@ The full reasoning is in [docs/DESIGN.md](docs/DESIGN.md).
   same moment share one fsync. A command cut off by a crash is dropped on
   load. When the file doubles (from 64 MB) it is rewritten to one `SET` per
   key while clients keep running.
+- **Lists as a double-ended queue.** Each list is two Go slices, one growing
+  from each end, so pushing or popping at either end and reading any index
+  are O(1).
 - **Exact compatibility over convenience.** `KEYS` uses a line-by-line port of
   Redis's own pattern matcher instead of Go's `path.Match`, which treats `/`
   specially. Command names fold ASCII letters only, as Redis does.
@@ -120,10 +130,11 @@ Every push runs these checks in [GitHub Actions](.github/workflows/ci.yml):
 | What | How |
 |---|---|
 | Formatting and lint | `gofmt`, `go vet`, `staticcheck` |
-| Unit tests | Exact replies for every command, including error cases |
+| Unit tests | Exact replies for every command, including error cases and `WRONGTYPE` |
+| Lists | The list type checked against a plain slice over 20,000 random pushes and pops at both ends; replay and rewrite of lists |
 | Real client library | Integration tests through [go-redis](https://github.com/redis/go-redis) |
 | Real `redis-cli` | `redis-cli ping` must return `PONG` |
-| Concurrency | 1,000 clients at once under Go's race detector; 1,000 goroutines running `INCR` on one key must reach exactly 10,000 |
+| Concurrency | 1,000 clients at once under Go's race detector; 1,000 goroutines running `INCR` on one key must reach exactly 10,000; 100 clients sharing a list as a queue must pop every item exactly once |
 | Expiry | On a fake clock: exact `TTL` rounding, the expiry boundary, and 10,000 expired keys freed by the background cycle |
 | Persistence | The real binary is killed mid-write by 16 clients and restarted: no acknowledged write may be lost. Replay, a cut-off last command, a damaged file, and rewrites while clients write |
 | Robustness | Fuzz tests for the protocol parser and the `KEYS` pattern matcher |
@@ -143,7 +154,7 @@ These are left out on purpose, to keep the project focused:
 - [x] RESP parser, TCP server, concurrency, core string commands (version 1)
 - [x] Expiry: background cleanup, `EXPIRE` and `TTL`, a test clock
 - [x] Persistence: append-only file, crash-safe, with compaction
-- [ ] One more data type (lists or hashes)
+- [x] One more data type: lists
 - [ ] Side-by-side compatibility test against real Redis (10,000 random commands)
 - [ ] Benchmarks against real Redis with `redis-benchmark`, profiling and optimization
 

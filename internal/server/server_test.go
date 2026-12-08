@@ -241,7 +241,7 @@ func TestThousandConcurrentClients(t *testing.T) {
 
 	for i := range clients {
 		want := fmt.Sprintf("v%d-%d", i, rounds-1)
-		if got, _ := db.Get(fmt.Sprintf("key:%d", i)); got != want {
+		if got, _, _ := db.Get(fmt.Sprintf("key:%d", i)); got != want {
 			t.Errorf("key:%d = %q, want %q", i, got, want)
 		}
 	}

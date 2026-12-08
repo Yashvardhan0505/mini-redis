@@ -1,6 +1,7 @@
 package aof
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,7 +23,12 @@ func run(t *testing.T, db *store.Store, args ...string) string {
 // dump lists every live key as "key=value@expireAt", for comparing stores.
 func dump(db *store.Store) map[string]string {
 	m := map[string]string{}
-	db.Snapshot(func() {}, func(k, v string, at int64) { m[k] = v + "@" + strconv.FormatInt(at, 10) })
+	db.Snapshot(func() {}, func(k, v string, items []string, at int64) {
+		if items != nil {
+			v = "list" + fmt.Sprint(items)
+		}
+		m[k] = v + "@" + strconv.FormatInt(at, 10)
+	})
 	return m
 }
 
@@ -299,4 +305,57 @@ func fileSize(t *testing.T, path string) int64 {
 		t.Fatal(err)
 	}
 	return fi.Size()
+}
+
+func TestListsReplayAndRewrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "appendonly.aof")
+	now, clock := fakeClock()
+	db := store.NewWithClock(clock)
+	l, err := Open(path, Always, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 150 { // more than one 64-item RPUSH batch in the rewrite
+		run(t, db, "RPUSH", "big", strconv.Itoa(i))
+	}
+	run(t, db, "LPUSH", "big", "head")
+	run(t, db, "LPOP", "big", "2")
+	run(t, db, "RPOP", "big")
+	run(t, db, "PEXPIRE", "big", "60000")
+	run(t, db, "RPUSH", "gone", "x")
+	run(t, db, "RPOP", "gone") // emptied: deleted
+
+	// A list expires, then a new one is pushed under the same name. Replay
+	// pauses expiry, so it needs the DEL logged when the old one expired.
+	run(t, db, "RPUSH", "q", "old1", "old2")
+	run(t, db, "PEXPIRE", "q", "100")
+	now.Add(200)
+	run(t, db, "RPUSH", "q", "new")
+
+	want := dump(db)
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if want["q"] != "list[new]@0" {
+		t.Fatalf("live q = %q, want just [new]", want["q"])
+	}
+	if got := dump(reopen(t, path, clock)); !equal(got, want) {
+		t.Fatalf("after replay:\n got %v\nwant %v", got, want)
+	}
+
+	// The rewritten file must rebuild the same lists, expiry included.
+	db = store.NewWithClock(clock)
+	l, err = Open(path, Always, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Rewrite(); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := dump(reopen(t, path, clock)); !equal(got, want) {
+		t.Fatalf("after rewrite:\n got %v\nwant %v", got, want)
+	}
 }

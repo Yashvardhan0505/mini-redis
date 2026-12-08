@@ -7,6 +7,7 @@ import (
 	"net"
 	"reflect"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -131,5 +132,83 @@ func TestConcurrentIncrNeverLosesCounts(t *testing.T) {
 
 	if got := c.Get(ctx, "counter").Val(); got != "10000" {
 		t.Fatalf("counter = %s, want %d", got, workers*each)
+	}
+}
+
+func TestListsWithRedisClient(t *testing.T) {
+	c := newRedisClient(t, store.New())
+	ctx := context.Background()
+	if n := c.LPush(ctx, "l", "a", "b").Val(); n != 2 {
+		t.Fatalf("LPUSH = %d, want 2", n)
+	}
+	c.RPush(ctx, "l", "c")
+	if got := c.LRange(ctx, "l", 0, -1).Val(); !slices.Equal(got, []string{"b", "a", "c"}) {
+		t.Fatalf("LRANGE = %q, want [b a c]", got)
+	}
+	if got := c.RPopCount(ctx, "l", 2).Val(); !slices.Equal(got, []string{"c", "a"}) {
+		t.Fatalf("RPOP 2 = %q, want [c a]", got)
+	}
+	if got := c.LPop(ctx, "l").Val(); got != "b" {
+		t.Fatalf("LPOP = %q, want b", got)
+	}
+	if err := c.LPop(ctx, "l").Err(); !errors.Is(err, redis.Nil) {
+		t.Fatalf("LPOP on the emptied list: err = %v, want redis.Nil", err)
+	}
+	if got := c.Type(ctx, "l").Val(); got != "none" {
+		t.Fatalf("TYPE = %q, want none", got)
+	}
+	c.Set(ctx, "s", "v", 0)
+	err := c.LPush(ctx, "s", "x").Err()
+	if fmt.Sprint(err) != "WRONGTYPE Operation against a key holding the wrong kind of value" {
+		t.Fatalf("LPUSH on a string: err = %v, want WRONGTYPE", err)
+	}
+}
+
+// A list used as a queue by many clients at once: every item pushed must be
+// popped exactly once. Run with -race.
+func TestConcurrentQueueLosesAndRepeatsNothing(t *testing.T) {
+	c := newRedisClient(t, store.New())
+	ctx := context.Background()
+	const producers, perProducer = 100, 100
+	var wg sync.WaitGroup
+	for p := range producers {
+		wg.Go(func() {
+			for i := range perProducer {
+				if err := c.RPush(ctx, "queue", strconv.Itoa(p*perProducer+i)).Err(); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+	}
+	var mu sync.Mutex
+	seen := make(map[string]int)
+	var popped atomic.Int64
+	for range 100 {
+		wg.Go(func() {
+			for popped.Load() < producers*perProducer {
+				v, err := c.LPop(ctx, "queue").Result()
+				if errors.Is(err, redis.Nil) {
+					continue // empty for now; producers are still pushing
+				}
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				popped.Add(1)
+				mu.Lock()
+				seen[v]++
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	if len(seen) != producers*perProducer {
+		t.Fatalf("%d distinct items popped, want %d", len(seen), producers*perProducer)
+	}
+	for v, n := range seen {
+		if n != 1 {
+			t.Fatalf("item %s popped %d times", v, n)
+		}
 	}
 }
