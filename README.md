@@ -131,6 +131,80 @@ The full reasoning is in [docs/DESIGN.md](docs/DESIGN.md).
   Redis's own pattern matcher instead of Go's `path.Match`, which treats `/`
   specially. Command names fold ASCII letters only, as Redis does.
 
+## Performance
+
+[`bench/run.sh`](bench/run.sh) runs `redis-benchmark` against Redis 7.4.0
+and mini-redis on the same machine, over loopback, then profiles mini-redis
+under the same load. [CI](.github/workflows/bench.yml) runs it on every push,
+and on a branch it also builds `main` and measures it in the same run as the
+"before".
+
+Thousands of requests per second with 16 commands pipelined (where the
+server's own code matters most). Tall bar: Redis 7.4.0. Short bar:
+mini-redis. Line: mini-redis before the optimization.
+
+```mermaid
+xychart-beta
+    title "Pipeline 16, thousands of requests/s (4 CPUs, 50 clients)"
+    x-axis [SET, GET, INCR, LPUSH, LPOP, "LRANGE 100"]
+    y-axis "k req/s" 0 --> 1100
+    bar [971, 1005, 1020, 943, 870, 147]
+    bar [772, 800, 769, 707, 775, 119]
+    line [760, 791, 741, 752, 772, 120]
+```
+
+| Test | Redis 7.4.0 | mini-redis before | mini-redis after | after / Redis |
+|---|---:|---:|---:|---:|
+| SET, pipeline 1 | 65,854 | 53,333 | 52,715 | 80% |
+| GET, pipeline 1 | 64,746 | 52,924 | 53,533 | 83% |
+| INCR, pipeline 1 | 65,789 | 53,319 | 53,036 | 81% |
+| LPUSH, pipeline 1 | 64,185 | 53,064 | 53,262 | 83% |
+| LPOP, pipeline 1 | 66,890 | 52,798 | 52,966 | 79% |
+| LRANGE_100, pipeline 1 | 48,158 | 38,625 | 38,008 | 79% |
+| SET, pipeline 16 | 970,874 | 760,456 | 772,201 | 80% |
+| GET, pipeline 16 | 1,005,025 | 790,514 | 800,000 | 80% |
+| INCR, pipeline 16 | 1,020,408 | 740,741 | 769,231 | 75% |
+| LPUSH, pipeline 16 | 943,396 | 751,880 | 706,714 | 75% |
+| LPOP, pipeline 16 | 869,565 | 772,201 | 775,194 | 89% |
+| LRANGE_100, pipeline 16 | 146,520 | 119,546 | 119,261 | 81% |
+
+Requests per second, one CI run (GitHub `ubuntu-latest`, 4 CPUs), 50
+clients, 200,000 requests per test, all three servers measured in the same
+run. **mini-redis does 75–89% of Redis's throughput.**
+
+**What the profile showed.** With one command per round trip, about 75% of
+mini-redis's CPU time is in the kernel (`write` 47%, `read` 20%) and about
+20% in Go's scheduler waking goroutines; mini-redis's own code is under 7%.
+With 16 commands pipelined, the biggest piece of its own code was the
+protocol parser (14% of CPU): finding each line's end with `bytes.Index`
+and converting every length with `strconv.ParseInt`. Two small leaks also
+showed up: log entries were built for every write even with no AOF, and
+every command name was copied to lowercase it.
+
+**What changed.** The parser now finds line ends with `bytes.IndexByte` and
+reads numbers in one pass (fuzz-tested against the old version). Log
+entries are only built when an AOF is on, and command names are lowercased
+in a stack buffer. The parser's share of CPU fell from 14% to 11%, and the
+Go benchmark for parsing 100 pipelined commands got 25–30% faster.
+
+**What it did to throughput: almost nothing, and that is the finding.**
+Before and after are within 2% of each other at pipeline 1 and within a
+few percent at pipeline 16, which is the noise of these machines. The
+parser was the biggest cost in mini-redis's own code, but its own code is
+a small part of the total: the time goes to system calls and the Go
+scheduler. A first run that measured "before" last showed a +20% "gain";
+measuring "before" first made it vanish, so each server is measured in the
+same run and the numbers are only compared within one run.
+
+**What does help: one CPU for Go.** In repeated runs, in both orders,
+mini-redis with `GOMAXPROCS=1` was 10–25% faster than with all 4 CPUs
+(pipeline 16: 0.92–1.07M vs. 0.77–0.80M requests/s). With one global lock,
+extra threads mostly spin, wake each other and fight over the lock, which
+is also why Redis runs commands on one thread. This was measured with
+`redis-benchmark` sharing the same 4 CPUs, so it is not made the default;
+set `GOMAXPROCS=1` if your clients run on the same machine
+([`bench/procs.sh`](bench/procs.sh) repeats the experiment).
+
 ## How it is tested
 
 Every push runs these checks in [GitHub Actions](.github/workflows/ci.yml):
@@ -165,7 +239,7 @@ These are left out on purpose, to keep the project focused:
 - [x] Persistence: append-only file, crash-safe, with compaction
 - [x] One more data type: lists
 - [x] Side-by-side compatibility test against real Redis (100,000 random commands in CI)
-- [ ] Benchmarks against real Redis with `redis-benchmark`, profiling and optimization
+- [x] Benchmarks against real Redis with `redis-benchmark`, profiling and optimization
 
 ## Author
 

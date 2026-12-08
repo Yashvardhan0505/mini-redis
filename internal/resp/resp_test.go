@@ -2,6 +2,7 @@ package resp
 
 import (
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -153,4 +154,64 @@ func FuzzParseCommand(f *testing.F) {
 			t.Fatalf("round trip: got %q, %d, %v; want %q", again, m, err, args)
 		}
 	})
+}
+
+// BenchmarkParsePipeline parses 100 pipelined SETs from one buffer, like the
+// server does with a full read.
+func BenchmarkParsePipeline(b *testing.B) {
+	var buf []byte
+	for range 100 {
+		buf = append(buf, "*3\r\n$3\r\nSET\r\n$16\r\nkey:000000000042\r\n$3\r\nxxx\r\n"...)
+	}
+	b.SetBytes(int64(len(buf)))
+	b.ReportAllocs()
+	for b.Loop() {
+		for pos := 0; pos < len(buf); {
+			_, n, err := ParseCommand(buf[pos:])
+			if err != nil || n == 0 {
+				b.Fatal(err)
+			}
+			pos += n
+		}
+	}
+}
+
+// FuzzParseInt checks the hand-written ParseInt against the version it
+// replaced, which used strconv: both must accept and reject the same inputs
+// and give the same numbers.
+func FuzzParseInt(f *testing.F) {
+	for _, s := range []string{"0", "-0", "1", "-1", "01", "+1", " 1", "1 ", "", "-",
+		"9223372036854775807", "9223372036854775808", "-9223372036854775808",
+		"-9223372036854775809", "18446744073709551616", "99999999999999999999", "12a"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		want, wantOK := referenceParseInt(s)
+		got, ok := ParseInt(s)
+		if ok != wantOK || got != want {
+			t.Fatalf("ParseInt(%q) = %d, %v; strconv version gives %d, %v", s, got, ok, want, wantOK)
+		}
+		if gotB, okB := ParseInt([]byte(s)); okB != ok || gotB != got {
+			t.Fatalf("ParseInt([]byte(%q)) = %d, %v; the string version gives %d, %v", s, gotB, okB, got, ok)
+		}
+	})
+}
+
+// referenceParseInt is ParseInt before step 9: strict checks, then strconv.
+func referenceParseInt(b string) (int64, bool) {
+	if b == "0" {
+		return 0, true
+	}
+	first := 0
+	if len(b) > 0 && b[0] == '-' {
+		first = 1
+	}
+	if len(b) <= first || b[first] < '1' || b[first] > '9' {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(b, 10, 64)
+	if err != nil {
+		return 0, false // strconv returns a clamped value on overflow; callers ignore it
+	}
+	return n, true
 }

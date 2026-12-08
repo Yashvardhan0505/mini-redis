@@ -13,7 +13,7 @@ var ErrWrongType = errors.New("WRONGTYPE Operation against a key holding the wro
 // index are O(1). Popped slots are cleared so their strings can be freed.
 //
 // shortcut: a list that grew big and then shrank keeps its peak capacity
-// until it is emptied (and deleted); trim it if step 9's profiling shows it matters.
+// until it is emptied (and deleted); trim it if a profile shows it matters (step 9's did not).
 type list struct{ front, back []string }
 
 func (l *list) len() int { return len(l.front) + len(l.back) }
@@ -113,7 +113,7 @@ func (s *Store) Pop(key string, left bool, count int) (items []string, exists bo
 	for i := range items {
 		items[i] = l.pop(left)
 	}
-	if len(items) > 0 {
+	if len(items) > 0 && s.log != nil {
 		name := "RPOP"
 		if left {
 			name = "LPOP"

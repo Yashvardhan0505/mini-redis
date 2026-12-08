@@ -39,7 +39,7 @@ var (
 //
 // shortcut: an incomplete command is parsed again from the start on the next call,
 // so a huge command arriving in many small reads costs O(n^2); keep parser state
-// between calls if step 9's profiling shows it matters.
+// between calls if a profile shows it matters (step 9's did not).
 func ParseCommand(buf []byte) (args []string, n int, err error) {
 	if len(buf) == 0 {
 		return nil, 0, nil
@@ -92,7 +92,14 @@ func ParseCommand(buf []byte) (args []string, n int, err error) {
 // with the index just after its CRLF. next == 0 means the line is not complete yet.
 func readCount(buf []byte, start int, tooBig, invalid error) (n int64, next int, err error) {
 	line := buf[start:]
-	i := bytes.Index(line[:min(len(line), maxLine+2)], crlf)
+	// Fast path: the first '\r' ends the line. IndexByte is much cheaper
+	// than searching for "\r\n", and count lines are a few bytes long.
+	i := bytes.IndexByte(line[:min(len(line), maxLine+1)], '\r')
+	if i < 0 || i+1 == len(line) || line[i+1] != '\n' {
+		// Partial, too long, or a stray '\r': the full search decides, so
+		// the result is exactly what it was before the fast path.
+		i = bytes.Index(line[:min(len(line), maxLine+2)], crlf)
+	}
 	if i < 0 {
 		if len(line) > maxLine {
 			return 0, 0, tooBig
@@ -116,11 +123,30 @@ func ParseInt[T string | []byte](b T) (int64, bool) {
 	if len(b) > 0 && b[0] == '-' {
 		first = 1
 	}
-	if len(b) <= first || b[first] < '1' || b[first] > '9' {
+	// Up to 19 digits fit in a uint64 without overflow (max ~1.8e19).
+	if len(b) <= first || b[first] < '1' || b[first] > '9' || len(b)-first > 19 {
 		return 0, false
 	}
-	n, err := strconv.ParseInt(string(b), 10, 64)
-	return n, err == nil
+	// One pass over the digits: the profile showed strconv.ParseInt (and
+	// the string conversion for it) as a big share of parsing each command.
+	var u uint64
+	for i := first; i < len(b); i++ {
+		c := b[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		u = u*10 + uint64(c-'0')
+	}
+	if first == 1 {
+		if u > 1<<63 {
+			return 0, false
+		}
+		return -int64(u), true // u == 1<<63 wraps to math.MinInt64, which is right
+	}
+	if u > math.MaxInt64 {
+		return 0, false
+	}
+	return int64(u), true
 }
 
 // Reply encoders. Each appends one RESP value to b and returns the result.

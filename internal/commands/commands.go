@@ -49,13 +49,25 @@ var table = map[string]command{
 // Execute runs one command against db and appends its reply to out.
 // args[0] is the command name, matched case-insensitively like Redis.
 func Execute(db *store.Store, out []byte, args []string) []byte {
-	name := asciiLower(args[0])
-	cmd, ok := table[name]
+	// Lowercase the name into a stack buffer: a map lookup with
+	// string(bytes) does not allocate, and this runs for every command.
+	var buf [16]byte // longer than any command name we know
+	name := args[0]
+	if len(name) > len(buf) {
+		return resp.AppendError(out, unknownCommand(args))
+	}
+	lower := buf[:copy(buf[:], name)]
+	for i, c := range lower {
+		if 'A' <= c && c <= 'Z' {
+			lower[i] = c + 'a' - 'A'
+		}
+	}
+	cmd, ok := table[string(lower)]
 	if !ok {
 		return resp.AppendError(out, unknownCommand(args))
 	}
 	if (cmd.arity > 0 && len(args) != cmd.arity) || len(args) < -cmd.arity {
-		return resp.AppendError(out, fmt.Sprintf("ERR wrong number of arguments for '%s' command", name))
+		return resp.AppendError(out, fmt.Sprintf("ERR wrong number of arguments for '%s' command", lower))
 	}
 	return cmd.run(db, out, args)
 }

@@ -148,7 +148,7 @@ ACLs/auth, RDB snapshots. Each would add weeks without showing a new core skill.
 | Concurrency is safe | 1,000-client test under `go test -race` in CI |
 | Behaves like Redis | Differential test in CI: 100,000 random commands sent to mini-redis and to Redis 7.4, every reply compared byte for byte |
 | Durable | `kill -9` mid-write test, restart, no acknowledged data lost |
-| Fast enough | `redis-benchmark` vs. real Redis, before/after profiling, numbers in README |
+| Fast enough | `redis-benchmark` vs. Redis 7.4 in CI on every push, with `main` measured in the same run as the "before"; 75–89% of Redis's throughput (README, Performance) |
 
 ## Tooling
 

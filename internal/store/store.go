@@ -13,7 +13,7 @@ import (
 type Store struct {
 	mu sync.Mutex
 	// shortcut: Go maps never shrink, so after mass deletes data keeps its peak
-	// memory; rebuild it like expires if step 9's profiling shows it matters.
+	// memory; rebuild it like expires if a profile shows it matters (step 9's did not).
 	data    map[string]any   // each value is a string or a *list
 	expires map[string]int64 // key -> expiry in Unix ms, only for keys that have one
 	// expiresPeak is the most entries expires has held since it was last
@@ -106,6 +106,9 @@ func (s *Store) record(args ...string) {
 
 // recordSet logs key's current value and expiry. The caller must hold s.mu.
 func (s *Store) recordSet(key string) {
+	if s.log == nil {
+		return // don't build an entry nobody logs (the profile caught this)
+	}
 	if at, ok := s.expires[key]; ok {
 		s.record("SET", key, s.data[key].(string), "PXAT", strconv.FormatInt(at, 10))
 	} else {

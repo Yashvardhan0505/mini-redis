@@ -5,6 +5,8 @@ import (
 	"flag"
 	"log"
 	"net"
+	"net/http"
+	_ "net/http/pprof" // registers /debug/pprof, served only with -pprof
 	"time"
 
 	"github.com/Yashvardhan0505/mini-redis/internal/aof"
@@ -18,7 +20,13 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:6379", "address to listen on")
 	aofPath := flag.String("aof", "", "append-only file to save every change to and reload on start (off if empty)")
 	fsync := flag.String("appendfsync", "everysec", "when to fsync the append-only file: always or everysec")
+	pprofAddr := flag.String("pprof", "", "serve Go's profiler on this address, e.g. 127.0.0.1:6060 (off if empty)")
 	flag.Parse()
+
+	if *pprofAddr != "" {
+		// Profiles show code and memory, so keep this on localhost too.
+		go func() { log.Printf("pprof: %v", http.ListenAndServe(*pprofAddr, nil)) }()
+	}
 
 	db := store.New()
 	var persist func() error

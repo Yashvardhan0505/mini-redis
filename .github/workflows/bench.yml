@@ -1,0 +1,30 @@
+name: Benchmark
+on: [push, workflow_dispatch]
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the "before" build needs main's history
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: redis-benchmark, mini-redis vs Redis 7.4.0
+        # On a branch, also benchmark main in the same run as the "before".
+        env:
+          BASE: ${{ github.ref_name != 'main' && 'origin/main' || '' }}
+        run: bash bench/run.sh bench-out
+      - name: summary
+        run: |
+          cat bench-out/summary.md >> "$GITHUB_STEP_SUMMARY"
+          for p in 1 16; do
+            printf '\nCPU profile, pipeline %s:\n```\n' "$p" >> "$GITHUB_STEP_SUMMARY"
+            head -40 "bench-out/profile-P$p.txt" >> "$GITHUB_STEP_SUMMARY"
+            printf '```\n' >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-out
+          path: bench-out
