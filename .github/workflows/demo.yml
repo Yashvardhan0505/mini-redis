@@ -1,0 +1,26 @@
+name: Demo GIF
+# Records docs/demo.gif from docs/demo.tape. Download the "demo" artifact and
+# commit the GIF; the workflow never pushes to the repo itself.
+on:
+  push:
+    paths: [docs/demo.tape, .github/workflows/demo.yml]
+  workflow_dispatch:
+
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: |
+          sudo apt-get -qq update && sudo apt-get -qq install -y redis-tools
+          go build -o mini-redis ./cmd/mini-redis
+      - uses: charmbracelet/vhs-action@v2
+        with:
+          path: docs/demo.tape
+      - uses: actions/upload-artifact@v4
+        with:
+          name: demo
+          path: docs/demo.gif

@@ -41,3 +41,28 @@ jobs:
           sleep 1
           test "$(redis-cli -p 6380 ping)" = PONG
           test "$(redis-cli -p 6380 echo hello)" = hello
+
+  quickstart:
+    # The README's promise: from a fresh clone to a working server in under
+    # 2 minutes, on a machine with nothing cached (image pulls included).
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: docker compose up, then PING, in under 2 minutes
+        run: |
+          start=$(date +%s)
+          docker compose up -d --build
+          until [ "$(docker compose run --rm -T cli ping 2>/dev/null)" = PONG ]; do sleep 1; done
+          took=$(( $(date +%s) - start ))
+          echo "docker compose up to PONG: ${took}s" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$took" -lt 120
+      - name: data survives a restart (append-only file in a volume)
+        run: |
+          test "$(docker compose run --rm -T cli set greeting hello)" = OK
+          docker compose restart mini-redis
+          until [ "$(docker compose run --rm -T cli ping 2>/dev/null)" = PONG ]; do sleep 1; done
+          test "$(docker compose run --rm -T cli get greeting)" = hello
+      - name: logs and clean up
+        if: always()
+        run: docker compose logs mini-redis; docker compose down -v

@@ -4,22 +4,30 @@
 
 A Redis-compatible key-value server written from scratch in Go. It speaks Redis's
 wire protocol (RESP2), so the real `redis-cli` and real Redis client libraries
-work against it unchanged.
+work against it unchanged. Every reply is checked byte for byte against
+real Redis 7.4 in CI, with its append-only file on it survives `kill -9` without losing
+acknowledged writes, and it does 75–89% of Redis's throughput.
 
-```text
-$ redis-cli SET greeting hello EX 60
-OK
-$ redis-cli GET greeting
-"hello"
-$ redis-cli INCR visits
-(integer) 1
-$ redis-cli KEYS 'g*'
-1) "greeting"
-```
+![The real redis-cli talking to mini-redis: strings with expiry, a counter, a list used as a queue, a WRONGTYPE error, then a restart that brings the data back from the append-only file](docs/demo.gif)
 
 ## Quick start
 
-Requires Go 1.27 or newer.
+With Docker (nothing else needed):
+
+```sh
+git clone https://github.com/Yashvardhan0505/mini-redis.git
+cd mini-redis
+docker compose up -d          # builds and starts it on localhost:6379, data kept in a volume
+docker compose run --rm cli   # redis-cli connected to it; try: SET hello world, then GET hello
+docker compose down -v        # stop it and delete the data
+```
+
+CI checks the promise on every push: from a fresh clone to a server that
+answers `PING` in under 2 minutes, with nothing cached. If port 6379 is
+taken (by a real Redis, say), change `127.0.0.1:6379:6379` in
+`compose.yaml` to `127.0.0.1:6380:6379` and connect on port 6380.
+
+With Go 1.27 or newer:
 
 ```sh
 git clone https://github.com/Yashvardhan0505/mini-redis.git
@@ -79,11 +87,25 @@ of value`. Error messages match real Redis word for word, for example
 
 ## How it works
 
-```text
-client ──TCP──> server ──bytes──> resp.ParseCommand ──args──> commands ──> store
-                  ^                                              │
-                  └──────────── resp.Append* (reply) <───────────┘
+```mermaid
+flowchart TB
+    subgraph S["server: one goroutine per client"]
+        P["resp.ParseCommand"] -->|args| X["commands.Execute"]
+        X -->|reply| R["resp.Append..."]
+    end
+    C["redis-cli or a client library"] -->|"TCP, RESP2"| P
+    X -->|"one mutex"| ST[("store: strings, lists, expiry times")]
+    E["active expiry, 10 times a second"] -->|"samples, deletes"| ST
+    ST -->|"every change, in order"| A["aof: append-only file"]
+    A -.->|"replayed on start"| ST
+    R -->|"after the AOF is written"| C
 ```
+
+A command is parsed, run against the store under one lock, logged to the
+append-only file (when `-aof` is on; Docker turns it on), and only then
+answered, so a client never sees "OK" for a
+write that a crash could lose (with `-appendfsync always`, not even a power
+cut).
 
 | Package | Job |
 |---|---|
@@ -199,7 +221,7 @@ same run and the numbers are only compared within one run.
 **What does help: one CPU for Go.** In repeated runs, in both orders,
 mini-redis with `GOMAXPROCS=1` was 10–25% faster than with all 4 CPUs
 (pipeline 16: 0.92–1.07M vs. 0.77–0.80M requests/s). With one global lock,
-extra threads mostly spin, wake each other and fight over the lock, which
+extra threads probably mostly spin, wake each other and fight over the lock, which
 is also why Redis runs commands on one thread. This was measured with
 `redis-benchmark` sharing the same 4 CPUs, so it is not made the default;
 set `GOMAXPROCS=1` if your clients run on the same machine
@@ -240,6 +262,7 @@ These are left out on purpose, to keep the project focused:
 - [x] One more data type: lists
 - [x] Side-by-side compatibility test against real Redis (100,000 random commands in CI)
 - [x] Benchmarks against real Redis with `redis-benchmark`, profiling and optimization
+- [x] One-command run with Docker, demo, write-up: [Building a Redis clone in Go: four things that surprised me](docs/blog.md)
 
 ## Author
 

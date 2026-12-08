@@ -1,0 +1,17 @@
+# docker compose up            start mini-redis on localhost:6379, data kept in a volume
+# docker compose run --rm cli  open redis-cli connected to it
+# docker compose down -v       stop it and delete the data
+services:
+  mini-redis:
+    build: .
+    ports: ["127.0.0.1:6379:6379"] # this machine only: there is no password
+    volumes: [data:/data]
+
+  cli:
+    image: redis:7.4.0
+    profiles: [cli] # not started by "up"; only by "run cli"
+    entrypoint: [redis-cli, -h, mini-redis]
+    depends_on: [mini-redis]
+
+volumes:
+  data:

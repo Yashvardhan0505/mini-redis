@@ -1,0 +1,7 @@
+.git
+.github
+bench-out
+/mini-redis
+*.exe
+*.aof
+docs/*.gif

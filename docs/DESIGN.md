@@ -154,3 +154,9 @@ ACLs/auth, RDB snapshots. Each would add weeks without showing a new core skill.
 
 - Formatter: `gofmt`. Linters: `go vet` and `staticcheck`.
 - CI (GitHub Actions, every push): format check, vet, staticcheck, `go test -race`.
+- Docker: a static binary in a `scratch` image, run as a non-root user;
+  `compose.yaml` publishes it on localhost only and keeps the AOF in a volume.
+  A CI job times a cold `docker compose up` to the first `PONG` (must be under
+  2 minutes) and checks that data survives a restart.
+- Demo: `docs/demo.gif` is recorded in CI by VHS from `docs/demo.tape`, using
+  the real `redis-cli`, so it can be re-recorded whenever the output changes.
