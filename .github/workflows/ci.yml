@@ -4,6 +4,13 @@ on: [push, pull_request]
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      redis: # real Redis, for the side-by-side compatibility test
+        image: redis:7.4
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s
+          --health-timeout 2s --health-retries 15
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -17,6 +24,11 @@ jobs:
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
       - name: test (race detector)
         run: go test -race ./...
+      - name: same replies as real Redis 7.4 (100,000 random commands)
+        env:
+          MINI_REDIS_DIFF_ADDR: 127.0.0.1:6379
+          MINI_REDIS_DIFF_N: "100000"
+        run: go test -count=1 -run TestMatchesRealRedis -v ./internal/server
       - name: fuzz RESP parser (30s)
         run: go test -run='^$' -fuzz=FuzzParseCommand -fuzztime=30s ./internal/resp
       - name: fuzz KEYS pattern matcher (15s)
