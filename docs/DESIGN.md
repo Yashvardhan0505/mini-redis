@@ -48,9 +48,10 @@ Key decisions:
 | Strings | Plain `GET`, `SET` (needed to test the shared store) | 3 |
 | Strings | `SET` options (`EX`, `PX`, `NX`, `XX`), `DEL`, `EXISTS`, `INCR`, `KEYS` | 4 |
 | Expiry | `EXPIRE`, `PEXPIRE` (with `NX`, `XX`, `GT`, `LT`), `TTL`, `PTTL` | 5 |
+| Absolute times (used by the AOF) | `SET` `EXAT`/`PXAT`, `EXPIREAT`, `PEXPIREAT` | 6 |
 | One extra type | Lists (`LPUSH`, `RPOP`, `LRANGE`) or hashes (`HSET`, `HGET`) — decide at step 7 | 7 |
 
-`SET`'s other options (`GET`, `EXAT`, `PXAT`, `KEEPTTL`) are out of scope and get
+`SET`'s other options (`GET`, `KEEPTTL`) are out of scope and get
 `ERR syntax error`.
 
 Expiry works like Redis. A key is removed when someone touches it after its time
@@ -62,6 +63,38 @@ its peak size: Go maps never shrink, and sampling a map that once held a million
 keys took 2.7 ms per sample with every client waiting. Each store call reads the
 clock once, like Redis's one time snapshot per command, and tests swap in a
 fake clock to move time forward instantly.
+
+Persistence (`-aof file`, `-appendfsync always|everysec`) works like Redis's
+single-file AOF. The store calls a log hook for every change, under its lock,
+so the file gets changes in the exact order they happened. Each change is
+logged by its effect with absolute times: `SET k v [PXAT ms]` (also for
+`INCR`), `PEXPIREAT k ms`, `DEL k`. Replaying them later gives the same keys
+however much time has passed, and keys whose time ran out while the server
+was down expire again on load. Expiry itself is not logged for that reason.
+
+The server calls the log's `Flush` before every reply. It hands the new
+commands to the operating system, so killing the process never loses an
+acknowledged write. Under `always` it also fsyncs, without holding the lock,
+and clients that reply meanwhile share the next fsync (group commit). Under
+`everysec` a background fsync runs once a second, so a power cut can lose
+about a second. A failed write or fsync is permanent: the client is
+disconnected without its reply, and so is every later one.
+
+On load, a command cut off at the end of the file (a crash mid-write) is
+dropped and the file truncated, like `aof-load-truncated yes`; damage
+anywhere else stops the server from starting. While loading, expiry is
+paused, like Redis: otherwise a key whose first TTL ran out while the server
+was down would be gone before the later `PEXPIREAT` that extended it is
+replayed.
+
+When the file reaches 64 MB and twice its size after the last rewrite, it is
+rewritten to one `SET` per live key. Redis forks to take that snapshot; Go
+cannot, so the store's lock is held while the snapshot is built in memory,
+and every change after that moment is also copied to a side buffer. The new
+file gets the snapshot, then the side buffer, is fsynced, and replaces the
+old one (closed first, because Windows cannot replace an open file). A failed
+automatic rewrite is tried again only when the file doubles again, since
+each try pauses clients.
 
 Unknown commands return Redis's exact error: `ERR unknown command '<name>', with args beginning with: ...`
 

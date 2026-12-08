@@ -227,6 +227,27 @@ func TestExpiryCommands(t *testing.T) {
 		{0, []string{"SET", "e", "v", "EX", "5"}, ok},
 		{0, []string{"SET", "e", "v"}, ok},
 		{0, []string{"TTL", "e"}, ":-1\r\n"},
+		// Absolute times (the clock is now 1,001,602 ms): SET EXAT/PXAT,
+		// EXPIREAT/PEXPIREAT. The AOF logs expiries in these forms.
+		{0, []string{"SET", "a", "v", "PXAT", "1005000"}, ok},
+		{0, []string{"PTTL", "a"}, ":3398\r\n"},
+		{0, []string{"SET", "a", "v", "exat", "1002"}, ok},
+		{0, []string{"PTTL", "a"}, ":398\r\n"},
+		{0, []string{"SET", "a", "v", "EXAT", "10", "PXAT", "20"}, "-ERR syntax error\r\n"},
+		{0, []string{"SET", "a", "v", "EX", "10", "PXAT", "20"}, "-ERR syntax error\r\n"},
+		{0, []string{"SET", "a", "v", "PXAT", "0"}, "-ERR invalid expire time in 'set' command\r\n"},
+		{0, []string{"SET", "a", "v", "EXAT", "9223372036854775807"}, "-ERR invalid expire time in 'set' command\r\n"},
+		{0, []string{"SET", "a", "v", "PXAT", "1000"}, ok}, // already past
+		{0, []string{"GET", "a"}, null},
+		{0, []string{"SET", "b", "v"}, ok},
+		{0, []string{"PEXPIREAT", "b", "1003602"}, one},
+		{0, []string{"PTTL", "b"}, ":2000\r\n"},
+		{0, []string{"EXPIREAT", "b", "1004", "GT"}, one},
+		{0, []string{"PTTL", "b"}, ":2398\r\n"},
+		{0, []string{"EXPIREAT", "b", "1"}, one}, // in the past: deleted
+		{0, []string{"EXISTS", "b"}, zero},
+		{0, []string{"EXPIREAT", "b", "9223372036854775807"}, "-ERR invalid expire time in 'expireat' command\r\n"},
+		{0, []string{"PEXPIREAT", "b", "9223372036854775807"}, zero}, // valid time, missing key
 	}
 	var now atomic.Int64
 	now.Store(1_000_000)

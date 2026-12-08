@@ -26,7 +26,7 @@ func newRedisClient(t *testing.T, db *store.Store) *redis.Client {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
-	go Serve(ln, db)
+	go Serve(ln, db, nil)
 
 	c := redis.NewClient(&redis.Options{
 		Addr:            ln.Addr().String(),

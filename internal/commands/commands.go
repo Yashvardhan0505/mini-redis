@@ -29,10 +29,13 @@ var table = map[string]command{
 	"incr":   {2, incr},
 	"keys":   {2, keys},
 	// EXPIRE and TTL count seconds; PEXPIRE and PTTL count milliseconds.
-	"expire":  {-3, expire(1000)},
-	"pexpire": {-3, expire(1)},
-	"ttl":     {2, ttl(1000)},
-	"pttl":    {2, ttl(1)},
+	// EXPIREAT and PEXPIREAT take a Unix time; the AOF logs expiries with PEXPIREAT.
+	"expire":    {-3, expire(1000, false)},
+	"pexpire":   {-3, expire(1, false)},
+	"expireat":  {-3, expire(1000, true)},
+	"pexpireat": {-3, expire(1, true)},
+	"ttl":       {2, ttl(1000)},
+	"pttl":      {2, ttl(1)},
 }
 
 // Execute runs one command against db and appends its reply to out.
@@ -72,13 +75,13 @@ func get(db *store.Store, out []byte, args []string) []byte {
 	return resp.AppendBulk(out, v)
 }
 
-// set handles SET key value [NX|XX] [EX seconds|PX milliseconds].
-// Redis's other options (GET, EXAT, PXAT, KEEPTTL) are out of scope and get
-// "syntax error". The checks run in Redis's order, so errors match exactly.
+// set handles SET key value [NX|XX] [EX seconds|PX ms|EXAT unix-s|PXAT unix-ms].
+// The AOF logs expiring SETs with PXAT. Redis's other options (GET, KEEPTTL)
+// are out of scope and get "syntax error". The checks run in Redis's order, so
+// errors match exactly.
 func set(db *store.Store, out []byte, args []string) []byte {
 	var opt store.SetOptions
-	var unit int64 // 1000 for EX, 1 for PX, 0 for no expiry
-	var ttl string
+	var expOpt, ttl string // expOpt is "ex", "px", "exat", "pxat" or "" for none
 	for i := 3; i < len(args); i++ {
 		hasNext := i+1 < len(args)
 		switch o := asciiLower(args[i]); {
@@ -86,26 +89,34 @@ func set(db *store.Store, out []byte, args []string) []byte {
 			opt.NX = true
 		case o == "xx" && !opt.NX:
 			opt.XX = true
-		case o == "ex" && unit != 1 && hasNext:
-			unit, ttl = 1000, args[i+1]
-			i++
-		case o == "px" && unit != 1000 && hasNext:
-			unit, ttl = 1, args[i+1]
+		case (o == "ex" || o == "px" || o == "exat" || o == "pxat") && (expOpt == "" || expOpt == o) && hasNext:
+			expOpt, ttl = o, args[i+1]
 			i++
 		default:
 			return resp.AppendError(out, "ERR syntax error")
 		}
 	}
-	if unit != 0 {
+	if expOpt != "" {
 		n, ok := resp.ParseInt(ttl)
 		if !ok {
 			return resp.AppendError(out, errNotInt.Error())
 		}
-		now := db.Now()
-		if n <= 0 || n > math.MaxInt64/unit || n*unit > math.MaxInt64-now {
-			return resp.AppendError(out, "ERR invalid expire time in 'set' command")
+		unit := int64(1000)
+		if expOpt[0] == 'p' {
+			unit = 1
 		}
-		opt.ExpireAt = now + n*unit
+		badTime := "ERR invalid expire time in 'set' command"
+		if n <= 0 || n > math.MaxInt64/unit {
+			return resp.AppendError(out, badTime)
+		}
+		opt.ExpireAt = n * unit
+		if expOpt == "ex" || expOpt == "px" { // relative to now
+			now := db.Now()
+			if opt.ExpireAt > math.MaxInt64-now {
+				return resp.AppendError(out, badTime)
+			}
+			opt.ExpireAt += now
+		}
 	}
 	if !db.Set(args[1], args[2], opt) {
 		return resp.AppendNull(out) // NX or XX condition not met
@@ -163,10 +174,11 @@ func keys(db *store.Store, out []byte, args []string) []byte {
 	return out
 }
 
-// expire builds EXPIRE (unit 1000) and PEXPIRE (unit 1):
+// expire builds EXPIRE (unit 1000) and PEXPIRE (unit 1), and with absolute
+// set EXPIREAT and PEXPIREAT, which take a Unix time instead of a duration:
 // key time [NX|XX|GT|LT]. Checks run in Redis's order (expire.c), so the same
 // bad input gets the same error. A time in the past deletes the key.
-func expire(unit int64) func(*store.Store, []byte, []string) []byte {
+func expire(unit int64, absolute bool) func(*store.Store, []byte, []string) []byte {
 	return func(db *store.Store, out []byte, args []string) []byte {
 		var nx, xx, gt, lt bool
 		for _, a := range args[3:] {
@@ -199,10 +211,12 @@ func expire(unit int64) func(*store.Store, []byte, []string) []byte {
 		}
 		when *= unit
 		now := db.Now()
-		if when > math.MaxInt64-now {
-			return resp.AppendError(out, badTime)
+		if !absolute {
+			if when > math.MaxInt64-now {
+				return resp.AppendError(out, badTime)
+			}
+			when += now
 		}
-		when += now
 
 		set := db.Expire(args[1], when, now, func(current int64, hasTTL bool) bool {
 			// No expiry counts as "infinite": GT always fails, LT always passes.

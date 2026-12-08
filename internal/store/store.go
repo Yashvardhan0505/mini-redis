@@ -2,6 +2,7 @@
 package store
 
 import (
+	"strconv"
 	"sync"
 	"time"
 )
@@ -19,6 +20,7 @@ type Store struct {
 	// rebuilt; see shrinkExpires.
 	expiresPeak int
 	now         func() int64 // clock in Unix ms; tests pass a fake one
+	log         func(args ...string)
 }
 
 // New returns an empty store that uses the wall clock.
@@ -63,6 +65,46 @@ func (s *Store) lookup(key string, now int64) (string, bool) {
 	return v, ok
 }
 
+// SetLog makes every change call log under the lock, so a log such as the AOF
+// sees changes in the exact order they happened. Changes are logged by their
+// effect (SET with an absolute expiry, PEXPIREAT, DEL), so replaying them
+// later rebuilds the same keys however much time has passed. Expiry is not
+// logged: the absolute times expire the keys again on replay. Call SetLog
+// before the store is shared.
+func (s *Store) SetLog(log func(args ...string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.log = log
+}
+
+// Load runs fn with expiry paused, like Redis while it loads its AOF: the
+// clock reads as 0 (1970; logged times are always later), so no key counts as expired and a past
+// PEXPIREAT only sets the expiry. Otherwise "SET k v PXAT <past>" then a
+// later PEXPIREAT that extended it would find the key gone. Keys whose time
+// is up expire normally afterwards. Call Load before the store is shared.
+func (s *Store) Load(fn func()) {
+	now := s.now
+	s.now = func() int64 { return 0 }
+	defer func() { s.now = now }()
+	fn()
+}
+
+// record logs one change, if there is a log. The caller must hold s.mu.
+func (s *Store) record(args ...string) {
+	if s.log != nil {
+		s.log(args...)
+	}
+}
+
+// recordSet logs key's current value and expiry. The caller must hold s.mu.
+func (s *Store) recordSet(key string) {
+	if at, ok := s.expires[key]; ok {
+		s.record("SET", key, s.data[key], "PXAT", strconv.FormatInt(at, 10))
+	} else {
+		s.record("SET", key, s.data[key])
+	}
+}
+
 // Get returns the value of key and whether it exists.
 func (s *Store) Get(key string) (string, bool) {
 	s.mu.Lock()
@@ -91,6 +133,7 @@ func (s *Store) Set(key, value string, opt SetOptions) bool {
 	} else {
 		delete(s.expires, key)
 	}
+	s.recordSet(key)
 	return true
 }
 
@@ -105,6 +148,7 @@ func (s *Store) Update(key string, fn func(old string, exists bool) (string, err
 		return err
 	}
 	s.data[key] = v
+	s.recordSet(key)
 	return nil
 }
 
@@ -116,6 +160,7 @@ func (s *Store) Del(keys ...string) int {
 	for _, k := range keys {
 		if _, ok := s.lookup(k, now); ok {
 			s.remove(k)
+			s.record("DEL", k)
 			n++
 		}
 	}
@@ -172,10 +217,29 @@ func (s *Store) Expire(key string, at, now int64, allow func(current int64, hasT
 	}
 	if at <= now {
 		s.remove(key)
+		s.record("DEL", key)
 	} else {
 		s.setExpire(key, at)
+		s.record("PEXPIREAT", key, strconv.FormatInt(at, 10))
 	}
 	return true
+}
+
+// Snapshot calls begin, then each for every live key (expireAt is 0 if it
+// has none), all under the lock, so it sees one moment and no change can slip
+// between begin and the keys.
+func (s *Store) Snapshot(begin func(), each func(key, value string, expireAt int64)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	begin()
+	now := s.now()
+	for k, v := range s.data {
+		at, ok := s.expires[k]
+		if ok && isExpired(at, now) {
+			continue
+		}
+		each(k, v, at)
+	}
 }
 
 // TTL returns key's remaining time to live in ms, -1 if it has no expiry,

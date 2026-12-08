@@ -7,6 +7,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/Yashvardhan0505/mini-redis/internal/aof"
 	"github.com/Yashvardhan0505/mini-redis/internal/server"
 	"github.com/Yashvardhan0505/mini-redis/internal/store"
 )
@@ -15,7 +16,24 @@ func main() {
 	// Localhost only by default: there is no password, so opening it to the network
 	// must be a choice (-addr :6379), like Redis's protected mode.
 	addr := flag.String("addr", "127.0.0.1:6379", "address to listen on")
+	aofPath := flag.String("aof", "", "append-only file to save every change to and reload on start (off if empty)")
+	fsync := flag.String("appendfsync", "everysec", "when to fsync the append-only file: always or everysec")
 	flag.Parse()
+
+	db := store.New()
+	var persist func() error
+	if *aofPath != "" {
+		policy, err := aof.ParsePolicy(*fsync)
+		if err != nil {
+			log.Fatal(err)
+		}
+		l, err := aof.Open(*aofPath, policy, db)
+		if err != nil {
+			log.Fatal(err)
+		}
+		persist = l.Flush
+		log.Printf("append-only file %s (appendfsync %s)", *aofPath, *fsync)
+	}
 
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {
@@ -23,7 +41,6 @@ func main() {
 	}
 	log.Printf("mini-redis listening on %s", ln.Addr())
 
-	db := store.New()
 	db.StartActiveExpiry(100 * time.Millisecond) // 10 times a second, Redis's default (hz 10)
-	log.Fatal(server.Serve(ln, db))
+	log.Fatal(server.Serve(ln, db, persist))
 }

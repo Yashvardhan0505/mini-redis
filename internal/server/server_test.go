@@ -24,7 +24,7 @@ func start(t *testing.T) net.Conn {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
-	go Serve(ln, store.New())
+	go Serve(ln, store.New(), nil)
 
 	conn, err := net.Dial("tcp", ln.Addr().String())
 	if err != nil {
@@ -113,7 +113,7 @@ func TestAcceptErrorDoesNotStopServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- Serve(&failOnce{Listener: ln}, store.New()) }()
+	go func() { done <- Serve(&failOnce{Listener: ln}, store.New(), nil) }()
 
 	conn, err := net.Dial("tcp", ln.Addr().String())
 	if err != nil {
@@ -134,13 +134,27 @@ func TestQueryBufferLimitClosesConnection(t *testing.T) {
 	client, srv := net.Pipe()
 	defer client.Close()
 	const limit = 64 * 1024
-	go handle(srv, store.New(), limit)
+	go handle(srv, store.New(), nil, limit)
 
 	// One ECHO whose value is 4x the limit; the server must give up mid-way.
 	go client.Write([]byte("*2\r\n$4\r\nECHO\r\n$262144\r\n" + strings.Repeat("x", 4*limit) + "\r\n"))
 	client.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if n, err := client.Read(make([]byte, 1)); err != io.EOF {
 		t.Fatalf("want the server to close the connection; read %d bytes, err %v", n, err)
+	}
+}
+
+// If saving fails, the client must not get its OK: the write is not durable.
+func TestUnsavedWriteGetsNoReply(t *testing.T) {
+	client, srv := net.Pipe()
+	defer client.Close()
+	failed := errors.New("disk full")
+	go handle(srv, store.New(), func() error { return failed }, maxQueryBuffer)
+
+	go client.Write([]byte("*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\nv\r\n"))
+	client.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if n, err := client.Read(make([]byte, 64)); err != io.EOF {
+		t.Fatalf("want the connection closed with no reply; read %d bytes, err %v", n, err)
 	}
 }
 
@@ -178,7 +192,7 @@ func TestThousandConcurrentClients(t *testing.T) {
 	}
 	defer ln.Close()
 	db := store.New()
-	go Serve(ln, db)
+	go Serve(ln, db, nil)
 
 	// Connect everyone first, so all 1,000 connections are open at once.
 	conns := make([]net.Conn, clients)
