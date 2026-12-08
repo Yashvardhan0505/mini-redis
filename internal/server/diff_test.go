@@ -49,9 +49,11 @@ func TestMatchesRealRedis(t *testing.T) {
 
 	var history [][]string
 	mismatches := 0
+	kinds := map[byte]int{} // replies by RESP type, to show what the run covered
 	check := func(i int, args []string) {
 		history = append(history, args)
 		want, got := theirs.do(t, args), ours.do(t, args)
+		kinds[want.raw[0]]++
 		if sameReply(args, got, want) {
 			return
 		}
@@ -83,6 +85,8 @@ func TestMatchesRealRedis(t *testing.T) {
 	if mismatches == 0 {
 		t.Logf("%d random commands, every reply identical to real Redis (seed %d)", n, seed)
 	}
+	t.Logf("replies: %d simple, %d errors, %d integers, %d bulk strings, %d arrays",
+		kinds['+'], kinds['-'], kinds[':'], kinds['$'], kinds['*'])
 }
 
 func envInt(t *testing.T, name string, def int) int {
