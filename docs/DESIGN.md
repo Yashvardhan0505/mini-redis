@@ -109,6 +109,32 @@ any type, as in Redis.
 
 Unknown commands return Redis's exact error: `ERR unknown command '<name>', with args beginning with: ...`
 
+## Comparing with real Redis
+
+`internal/server/diff_test.go` sends the same random commands to mini-redis
+and to a real Redis and compares the raw replies. CI runs it against Redis
+7.4.0 (pinned, the version whose source the code follows) in a service
+container, 100,000 commands with a new seed each run (the
+seed is printed, and `MINI_REDIS_DIFF_SEED` replays it).
+
+- Commands use eight keys, so keys collide, change type and hit `WRONGTYPE`.
+  Arguments mix good values with edge cases: 64-bit limits, numbers Redis
+  rejects (`01`, ` 1`, `1.5`), binary data, mixed-case names, wrong
+  argument counts and unknown commands.
+- Only two differences are allowed, because two correct servers can differ
+  there: `KEYS` order, and `TTL`/`PTTL` counting down while the commands
+  travel (1 s / 250 ms).
+- No key may expire during a run, or it could vanish on one side a moment
+  earlier. Durations are 1,000+ seconds or invalid; absolute times are
+  decades ahead or long past.
+- Every key carries a prefix unique to the run and is deleted at the end,
+  so the test is safe against any Redis. An earlier draft passed bare
+  arguments such as `x` as keys, which could have deleted someone's key;
+  it was caught by comparing mini-redis with a second copy of itself.
+
+It found one difference, now fixed: for `LPOP key count`, Redis reports a
+count that is not a number with the same message as a negative one.
+
 ## Out of scope (on purpose)
 
 Clustering, replication, pub/sub, Lua scripting, transactions (`MULTI`), RESP3,
@@ -120,7 +146,7 @@ ACLs/auth, RDB snapshots. Each would add weeks without showing a new core skill.
 |---|---|
 | Parser never crashes | Go native fuzz test (`go test -fuzz`) |
 | Concurrency is safe | 1,000-client test under `go test -race` in CI |
-| Behaves like Redis | Differential test: 10,000 random commands vs. real Redis, zero mismatches |
+| Behaves like Redis | Differential test in CI: 100,000 random commands sent to mini-redis and to Redis 7.4, every reply compared byte for byte |
 | Durable | `kill -9` mid-write test, restart, no acknowledged data lost |
 | Fast enough | `redis-benchmark` vs. real Redis, before/after profiling, numbers in README |
 

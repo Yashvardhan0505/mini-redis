@@ -41,6 +41,14 @@ Run the tests:
 go test ./...                          # all tests
 go test -race ./...                    # with Go's race detector (needs a C compiler on Windows)
 go test -run='^$' -fuzz=FuzzParseCommand ./internal/resp   # fuzz the protocol parser
+MINI_REDIS_DIFF_ADDR=127.0.0.1:6379 go test -run MatchesRealRedis ./internal/server  # compare with a real Redis
+```
+
+The last line compares replies with a real Redis (7.4 matches exactly). In
+PowerShell on Windows, set the variable first:
+
+```powershell
+$env:MINI_REDIS_DIFF_ADDR = "127.0.0.1:6379"; go test -run MatchesRealRedis ./internal/server
 ```
 
 ## Supported commands
@@ -134,6 +142,7 @@ Every push runs these checks in [GitHub Actions](.github/workflows/ci.yml):
 | Lists | The list type checked against a plain slice over 20,000 random pushes and pops at both ends; replay and rewrite of lists |
 | Real client library | Integration tests through [go-redis](https://github.com/redis/go-redis) |
 | Real `redis-cli` | `redis-cli ping` must return `PONG` |
+| Same as real Redis | 100,000 random commands (all of the above, with bad input and wrong types mixed in) go to mini-redis and to a real Redis 7.4, and every reply must be byte-for-byte identical. A new random seed each run |
 | Concurrency | 1,000 clients at once under Go's race detector; 1,000 goroutines running `INCR` on one key must reach exactly 10,000; 100 clients sharing a list as a queue must pop every item exactly once |
 | Expiry | On a fake clock: exact `TTL` rounding, the expiry boundary, and 10,000 expired keys freed by the background cycle |
 | Persistence | The real binary is killed mid-write by 16 clients and restarted: no acknowledged write may be lost. Replay, a cut-off last command, a damaged file, and rewrites while clients write |
@@ -155,7 +164,7 @@ These are left out on purpose, to keep the project focused:
 - [x] Expiry: background cleanup, `EXPIRE` and `TTL`, a test clock
 - [x] Persistence: append-only file, crash-safe, with compaction
 - [x] One more data type: lists
-- [ ] Side-by-side compatibility test against real Redis (10,000 random commands)
+- [x] Side-by-side compatibility test against real Redis (100,000 random commands in CI)
 - [ ] Benchmarks against real Redis with `redis-benchmark`, profiling and optimization
 
 ## Author

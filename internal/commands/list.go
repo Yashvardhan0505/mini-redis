@@ -29,11 +29,10 @@ func pop(left bool) func(*store.Store, []byte, []string) []byte {
 		count := int64(1)
 		hasCount := len(args) == 3
 		if hasCount {
+			// Redis gives one message for a negative count and for one that is
+			// not a number at all (its parser reports the caller's message).
 			var ok bool
-			if count, ok = resp.ParseInt(args[2]); !ok {
-				return resp.AppendError(out, errNotInt.Error())
-			}
-			if count < 0 {
+			if count, ok = resp.ParseInt(args[2]); !ok || count < 0 {
 				return resp.AppendError(out, "ERR value is out of range, must be positive")
 			}
 		}
