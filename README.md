@@ -262,7 +262,7 @@ These are left out on purpose, to keep the project focused:
 - [x] One more data type: lists
 - [x] Side-by-side compatibility test against real Redis (100,000 random commands in CI)
 - [x] Benchmarks against real Redis with `redis-benchmark`, profiling and optimization
-- [x] One-command run with Docker, demo, write-up: [Building a Redis clone in Go: four things that surprised me](docs/blog.md)
+- [x] One-command run with Docker, demo, write-up: [Building a Redis clone in Go: four things that surprised me](https://dev.to/yashvardhan0505/building-a-redis-clone-in-go-four-things-that-surprised-me-11h6) (on DEV; [copy in this repo](docs/blog.md))
 
 ## Author
 
