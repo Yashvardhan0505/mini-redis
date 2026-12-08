@@ -1,0 +1,133 @@
+# Mini Redis
+
+[![CI](https://github.com/Yashvardhan0505/mini-redis/actions/workflows/ci.yml/badge.svg)](https://github.com/Yashvardhan0505/mini-redis/actions/workflows/ci.yml)
+
+A Redis-compatible key-value server written from scratch in Go. It speaks Redis's
+wire protocol (RESP2), so the real `redis-cli` and real Redis client libraries
+work against it unchanged.
+
+```text
+$ redis-cli SET greeting hello EX 60
+OK
+$ redis-cli GET greeting
+"hello"
+$ redis-cli INCR visits
+(integer) 1
+$ redis-cli KEYS 'g*'
+1) "greeting"
+```
+
+## Quick start
+
+Requires Go 1.27 or newer.
+
+```sh
+git clone https://github.com/Yashvardhan0505/mini-redis.git
+cd mini-redis
+go run ./cmd/mini-redis                       # listens on 127.0.0.1:6379 (this machine only)
+go run ./cmd/mini-redis -addr 127.0.0.1:6380  # or pick another port
+```
+
+Then connect with `redis-cli` (or any Redis client) and use the commands below.
+
+It accepts only local connections by default, because there is no password.
+`-addr :6379` opens it to the network; only do that on a network you trust.
+
+Run the tests:
+
+```sh
+go test ./...                          # all tests
+go test -race ./...                    # with Go's race detector (needs a C compiler on Windows)
+go test -run='^$' -fuzz=FuzzParseCommand ./internal/resp   # fuzz the protocol parser
+```
+
+## Supported commands
+
+| Command | Notes |
+|---|---|
+| `PING [message]` | |
+| `ECHO message` | |
+| `GET key` | |
+| `SET key value [NX\|XX] [EX seconds\|PX milliseconds]` | `NX`/`XX` set only if the key is missing/present |
+| `DEL key [key ...]` | Returns how many keys were deleted |
+| `EXISTS key [key ...]` | A key named twice counts twice, like Redis |
+| `INCR key` | Atomic, even with many clients at once |
+| `KEYS pattern` | Redis glob syntax: `*`, `?`, `[abc]`, `[^a]`, `[a-z]`, `\x` |
+
+Error messages match real Redis word for word, for example
+`ERR wrong number of arguments for 'get' command` and
+`ERR value is not an integer or out of range`.
+
+## How it works
+
+```text
+client ──TCP──> server ──bytes──> resp.ParseCommand ──args──> commands ──> store
+                  ^                                              │
+                  └──────────── resp.Append* (reply) <───────────┘
+```
+
+| Package | Job |
+|---|---|
+| [`internal/resp`](internal/resp) | Parses commands and encodes replies. Bytes in, bytes out, no networking. |
+| [`internal/server`](internal/server) | Accepts TCP connections, one goroutine per client. |
+| [`internal/commands`](internal/commands) | The command table, argument checks and Redis-exact errors. |
+| [`internal/store`](internal/store) | The keyspace shared by all clients, guarded by one mutex. |
+| [`cmd/mini-redis`](cmd/mini-redis) | `main`: flags and wiring. |
+
+The full reasoning is in [docs/DESIGN.md](docs/DESIGN.md).
+
+## Design decisions
+
+- **One goroutine per client, one lock for the keyspace.** Simple and provably
+  safe, and close to how Redis itself works (single-threaded). Each store method
+  is atomic; `INCR` reads and writes inside one locked call, so concurrent
+  increments are never lost.
+- **The parser is separate from networking.** It works on byte slices, so it is
+  unit-tested and fuzz-tested without sockets. It handles partial reads,
+  pipelined commands and malformed input.
+- **Never trust the client.** A client that claims "1 billion arguments" does not
+  make the server reserve memory; one unfinished command is capped at 1 GB, like
+  Redis's `client-query-buffer-limit`; replies are sent every 64 KB, so many
+  pipelined reads of a big value can't pile up in memory; error text is stripped
+  of line breaks so a client cannot inject fake replies. The server listens on
+  localhost only unless told otherwise.
+- **Exact compatibility over convenience.** `KEYS` uses a line-by-line port of
+  Redis's own pattern matcher instead of Go's `path.Match`, which treats `/`
+  specially. Command names fold ASCII letters only, as Redis does.
+
+## How it is tested
+
+Every push runs these checks in [GitHub Actions](.github/workflows/ci.yml):
+
+| What | How |
+|---|---|
+| Formatting and lint | `gofmt`, `go vet`, `staticcheck` |
+| Unit tests | Exact replies for every command, including error cases |
+| Real client library | Integration tests through [go-redis](https://github.com/redis/go-redis) |
+| Real `redis-cli` | `redis-cli ping` must return `PONG` |
+| Concurrency | 1,000 clients at once under Go's race detector; 1,000 goroutines running `INCR` on one key must reach exactly 10,000 |
+| Robustness | Fuzz tests for the protocol parser and the `KEYS` pattern matcher |
+
+## Limitations
+
+These are left out on purpose, to keep the project focused:
+
+- Clustering, replication, pub/sub, Lua scripting, transactions (`MULTI`), RESP3, ACLs.
+- `SET` options `GET`, `EXAT`, `PXAT` and `KEEPTTL`.
+- Inline commands (typing `PING` over plain telnet); `redis-cli` and client libraries don't need them.
+- Expired keys are removed when accessed, but a key that is never touched again
+  stays in memory until background expiry arrives (next on the roadmap).
+- No password or access control, so don't expose it to an untrusted network.
+
+## Roadmap
+
+- [x] RESP parser, TCP server, concurrency, core string commands (version 1)
+- [ ] Expiry: background cleanup, `EXPIRE` and `TTL`, a test clock
+- [ ] Persistence: append-only file, crash-safe, with compaction
+- [ ] One more data type (lists or hashes)
+- [ ] Side-by-side compatibility test against real Redis (10,000 random commands)
+- [ ] Benchmarks against real Redis with `redis-benchmark`, profiling and optimization
+
+## Author
+
+Built by **Yashvardhan Singh** ([@Yashvardhan0505](https://github.com/Yashvardhan0505)).

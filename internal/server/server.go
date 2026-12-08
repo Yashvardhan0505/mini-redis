@@ -16,6 +16,7 @@ import (
 const (
 	readSize    = 16 * 1024
 	shrinkAbove = 64 * 1024 // idle buffers bigger than this are released
+	flushAbove  = 64 * 1024 // send replies once this much is waiting
 )
 
 // maxQueryBuffer matches Redis's client-query-buffer-limit: a client whose
@@ -74,6 +75,13 @@ func handle(conn net.Conn, db *store.Store, maxQuery int) {
 			pos += used
 			if args != nil {
 				out = commands.Execute(db, out, args)
+			}
+			// Many pipelined GETs of a big value must not pile up in memory.
+			if len(out) >= flushAbove {
+				if _, err := conn.Write(out); err != nil {
+					return
+				}
+				out = out[:0]
 			}
 		}
 		buf = buf[:copy(buf, buf[pos:])] // keep only the unparsed tail

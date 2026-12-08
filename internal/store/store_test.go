@@ -39,3 +39,17 @@ func TestPlainSetClearsExpiry(t *testing.T) {
 		t.Fatalf("expireAt = %d, want 0", e.expireAt)
 	}
 }
+
+// Redis keeps a key alive in the exact millisecond it expires (now > expireAt).
+func TestExpiryBoundaryMatchesRedis(t *testing.T) {
+	e := entry{expireAt: 1000}
+	if e.expired(1000) {
+		t.Error("expired at now == expireAt; Redis keeps it")
+	}
+	if !e.expired(1001) {
+		t.Error("not expired at now > expireAt")
+	}
+	if (entry{}).expired(1 << 62) {
+		t.Error("a key without expiry expired")
+	}
+}

@@ -232,3 +232,22 @@ func TestThousandConcurrentClients(t *testing.T) {
 		}
 	}
 }
+
+// Five pipelined GETs of a 100 KB value go past flushAbove, so the server must
+// send replies mid-batch. Every reply must still arrive whole and in order.
+func TestPipelinedRepliesAreFlushedInOrder(t *testing.T) {
+	conn := start(t)
+	big := strings.Repeat("v", 100*1024)
+	set := resp.AppendArray(nil, 3)
+	for _, a := range []string{"SET", "big", big} {
+		set = resp.AppendBulk(set, a)
+	}
+	send(t, conn, string(set))
+	expect(t, conn, "+OK\r\n")
+
+	get := string(resp.AppendBulk(resp.AppendBulk(resp.AppendArray(nil, 2), "GET"), "big"))
+	send(t, conn, strings.Repeat(get, 5))
+	for range 5 {
+		expect(t, conn, string(resp.AppendBulk(nil, big)))
+	}
+}

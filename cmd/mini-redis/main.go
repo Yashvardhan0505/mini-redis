@@ -11,7 +11,9 @@ import (
 )
 
 func main() {
-	addr := flag.String("addr", ":6379", "address to listen on")
+	// Localhost only by default: there is no password, so opening it to the network
+	// must be a choice (-addr :6379), like Redis's protected mode.
+	addr := flag.String("addr", "127.0.0.1:6379", "address to listen on")
 	flag.Parse()
 
 	ln, err := net.Listen("tcp", *addr)

@@ -30,11 +30,17 @@ func New() *Store {
 // shortcut: wall clock for now; step 5 makes it injectable so tests don't sleep.
 func NowMs() int64 { return time.Now().UnixMilli() }
 
+// expired reports whether e is past its expiry. Like Redis (db.c keyIsExpired),
+// a key is still alive in the exact millisecond it expires: now > expireAt.
+func (e entry) expired(now int64) bool {
+	return e.expireAt != 0 && now > e.expireAt
+}
+
 // lookup returns the live entry for key, deleting it first if it has expired
 // (lazy expiry, like Redis). The caller must hold s.mu.
 func (s *Store) lookup(key string) (entry, bool) {
 	e, ok := s.data[key]
-	if ok && e.expireAt != 0 && e.expireAt <= NowMs() {
+	if ok && e.expired(NowMs()) {
 		delete(s.data, key)
 		return entry{}, false
 	}
@@ -118,7 +124,7 @@ func (s *Store) Keys(match func(key string) bool) []string {
 	now := NowMs()
 	var keys []string
 	for k, e := range s.data {
-		if (e.expireAt == 0 || e.expireAt > now) && match(k) {
+		if !e.expired(now) && match(k) {
 			keys = append(keys, k)
 		}
 	}
