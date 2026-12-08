@@ -48,17 +48,28 @@ func TestMatchesRealRedis(t *testing.T) {
 	defer theirs.do(t, append([]string{"DEL"}, g.allKeys()...)) // leave the real Redis as it was
 
 	var history [][]string
+	mismatches := 0
 	check := func(i int, args []string) {
 		history = append(history, args)
 		want, got := theirs.do(t, args), ours.do(t, args)
-		if !sameReply(args, got, want) {
-			var recent strings.Builder
-			for _, h := range history[max(0, len(history)-15):] {
-				fmt.Fprintf(&recent, "\n  %q", h)
-			}
-			t.Fatalf("mismatch at command %d (seed %d):\n  %q\nreal Redis: %q\nmini-redis: %q\nlast commands:%s",
-				i, seed, args, want.raw, got.raw, recent.String())
+		if sameReply(args, got, want) {
+			return
 		}
+		var recent strings.Builder
+		for _, h := range history[max(0, len(history)-15):] {
+			fmt.Fprintf(&recent, "\n  %q", h)
+		}
+		msg := fmt.Sprintf("mismatch at command %d (seed %d):\n  %q\nreal Redis: %q\nmini-redis: %q\nlast commands:%s",
+			i, seed, args, want.raw, got.raw, recent.String())
+		// Two error replies changed nothing on either side, so keep going and
+		// report more than one difference per run. Anything else means the
+		// keyspaces may now differ, and later replies would only echo that.
+		mismatches++
+		if want.raw[0] == '-' && got.raw[0] == '-' && mismatches < 20 {
+			t.Error(msg)
+			return
+		}
+		t.Fatal(msg)
 	}
 	for i := range n {
 		check(i, g.command())
@@ -69,7 +80,9 @@ func TestMatchesRealRedis(t *testing.T) {
 			check(n, args)
 		}
 	}
-	t.Logf("%d random commands, every reply identical to real Redis (seed %d)", n, seed)
+	if mismatches == 0 {
+		t.Logf("%d random commands, every reply identical to real Redis (seed %d)", n, seed)
+	}
 }
 
 func envInt(t *testing.T, name string, def int) int {
