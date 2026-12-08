@@ -309,7 +309,7 @@ func TestListCommands(t *testing.T) {
 		{[]string{"LPOP", "q", "2"}, "*2\r\n$1\r\n1\r\n$1\r\n2\r\n"},
 		{[]string{"LPOP", "q", "-1"}, negative},
 		{[]string{"LPOP", "nokey", "-1"}, negative}, // the count is checked before the key
-		{[]string{"LPOP", "q", "x"}, negative}, // Redis uses the same message (found by step 8)
+		{[]string{"LPOP", "q", "x"}, negative},      // Redis uses the same message (found by step 8)
 		{[]string{"LPOP", "q", "1", "2"}, "-ERR wrong number of arguments for 'lpop' command\r\n"},
 		{[]string{"rpop", "q", "1", "2"}, "-ERR wrong number of arguments for 'rpop' command\r\n"},
 		{[]string{"LPUSH", "q"}, "-ERR wrong number of arguments for 'lpush' command\r\n"},
