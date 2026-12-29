@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"io"
+	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -23,15 +25,8 @@ func TestKillMidWriteLosesNoAcknowledgedWrite(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and runs the real binary")
 	}
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "mini-redis")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
-	}
-	aofPath := filepath.Join(dir, "appendonly.aof")
+	bin := build(t)
+	aofPath := filepath.Join(t.TempDir(), "appendonly.aof")
 
 	srv, addr := start(t, bin, aofPath)
 	rdb := client(addr)
@@ -78,6 +73,47 @@ func TestKillMidWriteLosesNoAcknowledgedWrite(t *testing.T) {
 		t.Fatalf("%d of %d acknowledged writes lost", lost, len(acked))
 	}
 	t.Logf("all %d acknowledged writes survived the kill", len(acked))
+}
+
+// TestPortInUseLeavesTheFileAlone starts a second server by accident. The file
+// belongs to the first one, which may be halfway through a write, so the
+// second must stop at the taken port and not cut that write off.
+func TestPortInUseLeavesTheFileAlone(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the real binary")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	aofPath := filepath.Join(t.TempDir(), "appendonly.aof")
+	const halfWritten = "*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$5\r\nhel"
+	if err := os.WriteFile(aofPath, []byte(halfWritten), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, build(t), "-addr", ln.Addr().String(), "-aof", aofPath).CombinedOutput()
+	if err == nil || ctx.Err() != nil {
+		t.Fatalf("the second server did not stop at the taken port: %v\n%s", err, out)
+	}
+	if got, err := os.ReadFile(aofPath); err != nil || string(got) != halfWritten {
+		t.Fatalf("the second server changed the file: %q, %v", got, err)
+	}
+}
+
+// build compiles the real binary and returns its path.
+func build(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "mini-redis")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	return bin
 }
 
 // start runs the server on a free port and returns once it is listening.
