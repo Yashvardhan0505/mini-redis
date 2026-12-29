@@ -23,7 +23,9 @@ docker compose down -v        # stop it and delete the data
 ```
 
 CI checks the promise on every push: from a fresh clone to a server that
-answers `PING` in under 2 minutes, with nothing cached. If port 6379 is
+answers `PING` in under 2 minutes, with nothing cached. The same steps were
+tried by hand on Windows 11 with Docker Desktop (about 2 minutes the first
+time). If port 6379 is
 taken (by a real Redis, say), change `127.0.0.1:6379:6379` in
 `compose.yaml` to `127.0.0.1:6380:6379` and connect on port 6380.
 
